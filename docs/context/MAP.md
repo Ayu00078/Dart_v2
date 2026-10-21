@@ -1,0 +1,60 @@
+# 项目映射
+
+本文件描述“修改目标、配置源和运行对象”之间的必要关系。功能参数和用户操作的权威说明见 [../../README.md](../../README.md)。
+
+## 目录与职责
+
+| 路径 | 职责 | 备注 |
+| --- | --- | --- |
+| `Core/Inc/` | 应用与生成模块头文件 | CubeMX 生成文件与手工模块并存 |
+| `Core/Src/` | 主程序、应用模块和外设初始化 | 自定义生成代码优先位于 `USER CODE` 区域 |
+| `Drivers/CMSIS/` | CMSIS 与 STM32 设备支持 | 第三方/厂商代码，不默认读取或修改 |
+| `Drivers/STM32F4xx_HAL_Driver/` | STM32F4 HAL 驱动 | 第三方/厂商代码，不默认读取或修改 |
+| `MDK-ARM/` | Keil 工程、启动文件和本地构建目录 | `MDK-ARM/Dart_v1/` 为被忽略的构建产物目录 |
+| `docs/context/` | AI 接续和专题上下文 | 按 [../../PROJECT_INDEX.md](../../PROJECT_INDEX.md) 条件读取 |
+
+## 配置与生成关系
+
+| 配置或入口 | 影响对象 | 修改时的最小核对范围 |
+| --- | --- | --- |
+| `Dart_v1.ioc` | 时钟、引脚、ADC、SPI、定时器、UART 等 CubeMX 配置 | 对应 `Core/Src` 初始化文件及 Keil 工程文件 |
+| `MDK-ARM/Dart_v1.uvprojx` | 编译目标、源文件组、宏、包含路径和输出 | 新增/删除源文件及 HAL 模块时核对 |
+| `Core/Src/main.c` | 初始化顺序、主循环和使用者交互 | 相关外设句柄、回调和 README 行为说明 |
+| `.gitignore` | 构建产物、日志和用户态文件边界 | 新工具产生文件时核对是否应跟踪 |
+
+## 主要模块关系
+
+```text
+main.c
+├─ adc.c                    电池采样外设
+├─ tim.c                    四路舵机与蜂鸣器 PWM
+├─ usart.c
+│  ├─ USART2               用户控制与调试输出
+│  └─ USART6               OpenMV 通信
+├─ openmv_task.c            视觉握手与目标帧解析
+├─ spi.c -> bmi088.c        BMI088 总线与驱动
+└─ imu_task.c -> attitude.c 校准、调度与姿态解算
+```
+
+## 版本与工具映射
+
+| 对象 | 当前已知值 | 证据范围 |
+| --- | --- | --- |
+| MCU | STM32F411RET6 | `Dart_v1.ioc` 与 Keil 目标配置 |
+| CubeMX | 6.17.0 | `Dart_v1.ioc` |
+| Keil 工程 | `MDK-ARM/Dart_v1.uvprojx` | 仓库文件 |
+| 编译器 | Arm Compiler 5；最近记录为 V5.06 update 6 | 已执行构建日志；未来构建需重新确认 |
+| 主分支 | `main` | 当前 Git 状态 |
+| 远程仓库 | `https://github.com/Ayu00078/Dart_v1.git` | 当前 Git `origin` 配置 |
+
+## 部署与运行对象
+
+- 目标运行对象：STM32F411RET6 配套飞镖控制硬件。
+- 下载接口：README 记录为 ST-Link/SWD。
+- 具体 ST-Link 型号、烧录速度、复位模式和量产流程：待核实。
+- OpenMV 端代码或固件不在当前仓库中，其仓库和版本：待核实。
+- PCB 原理图、BOM 和机构模型未在当前根目录文档中定位到，其存放位置：待核实。
+
+## 核验记录
+
+- 2026-10-17：映射范围限于项目根目录、已有 README 和已确认工程入口；未遍历厂商驱动或构建产物。

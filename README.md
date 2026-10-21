@@ -9,6 +9,19 @@
 
 > 当前版本处于硬件功能逐项验证完成、准备整合飞镖动作逻辑的阶段。本文内容以 `main` 分支当前源码为准。
 
+## 文档入口
+
+- [项目协作规则](AGENTS.md)：AI 与自动化协作者的读取、写入和验证要求。
+- [项目索引](PROJECT_INDEX.md)：按当前任务选择文件或章节，不是必读清单。
+- [当前工作状态](docs/context/NOW.md)：当前目标、进展、阻塞、下一步和证据入口。
+- [项目映射](docs/context/MAP.md)：目录、配置源、生成文件和运行对象关系。
+- [操作手册](docs/context/RUNBOOK.md)：构建、烧录、串口验证和 Git 同步步骤。
+- [已确认决策](docs/context/DECISIONS.md)：已确认选择、理由、范围和来源。
+- [风险与验证缺口](docs/context/RISKS.md)：有证据的风险、保护措施和关闭条件。
+- [历史记录索引](docs/context/history/README.md)：仅在需要追溯时搜索并按需读取。
+
+后续协作者应先遵循 `AGENTS.md`，再根据 `PROJECT_INDEX.md` 按问题选择最小必要上下文。
+
 ## 1. 当前功能状态
 
 | 功能 | 状态 | 说明 |
@@ -355,7 +368,7 @@ center_y = y + height / 2
 OpenMV x:<x> y:<y> w:<width> h:<height> cx:<center_x> cy:<center_y>
 ```
 
-## 7. 获取、构建与烧录
+## 7. 获取与操作入口
 
 ### 7.1 克隆仓库
 
@@ -364,78 +377,23 @@ git clone https://github.com/Ayu00078/Dart.git
 cd Dart
 ```
 
-### 7.2 使用 Keil 构建
+### 7.2 构建、烧录与验证
 
-1. 安装 Keil MDK-ARM 5，并确保 ARM Compiler 5 可用；
-2. 安装 STM32F4 Device Family Pack；
-3. 打开 `MDK-ARM/Dart_v1.uvprojx`；
-4. 选择目标 `Dart_v1`；
-5. 执行 **Rebuild**；
-6. 使用 ST-Link/SWD 下载生成的固件。
+有依据的前置条件、操作步骤和验证标准统一维护在 [操作手册](docs/context/RUNBOOK.md)。README 不重复保存可能随环境变化的完整操作正文。
 
-工程启用了 HEX 输出。默认构建产物位于：
+当前工程入口为 `MDK-ARM/Dart_v1.uvprojx`，外设配置源为 `Dart_v1.ioc`。执行构建、烧录、硬件测试、提交或推送前，应确认当前任务已经明确授权对应操作。
 
-```text
-MDK-ARM/Dart_v1/Dart_v1.axf
-MDK-ARM/Dart_v1/Dart_v1.hex
-```
+## 8. 目录与配置映射
 
-构建产物不纳入 Git。当前版本已经在 Arm Compiler 5 下完成全量重编译验证：
+目录职责、配置源与生成文件关系统一维护在 [项目映射](docs/context/MAP.md)。需要定位代码入口时，先使用 [项目索引](PROJECT_INDEX.md) 选择对应模块，不默认遍历整个工程。
 
-```text
-0 Error(s), 14 Warning(s)
-```
+## 9. 当前状态与后续计划
 
-现有警告主要来自部分早期源码文件末尾缺少换行，以及 `IMU_ENABLE=0` 时 IMU 调试变量未使用；不影响固件链接和 HEX 生成。
+当前阶段准备基于已有舵机、视觉、IMU 和电池能力设计飞镖行动状态机。可接续目标、进展、阻塞和下一步统一维护在 [当前工作状态](docs/context/NOW.md)，状态变化时直接修订该文件，不在 README 追加快照。
 
-### 7.3 使用 STM32CubeMX 修改外设
+## 10. 安全与验证
 
-外设配置源文件为 `Dart_v1.ioc`。重新生成代码前应注意：
-
-- 自定义逻辑主要位于 CubeMX 的 `USER CODE BEGIN/END` 区域；
-- `bmi088.c`、`imu_task.c`、`attitude.c` 和 `openmv_task.c` 是手工维护模块；
-- 生成后检查 Keil 工程是否仍包含自定义模块和 ADC HAL 驱动；
-- 重新执行全量构建并进行基本串口、舵机和电池查询测试。
-
-## 8. 目录结构
-
-```text
-Dart_v1/
-├─ Core/
-│  ├─ Inc/                         应用与外设头文件
-│  └─ Src/                         应用逻辑和 CubeMX 外设源码
-├─ Drivers/
-│  ├─ CMSIS/                       Cortex-M 与 STM32 设备支持
-│  └─ STM32F4xx_HAL_Driver/        STM32F4 HAL 驱动
-├─ MDK-ARM/
-│  ├─ Dart_v1.uvprojx              Keil 工程文件
-│  └─ startup_stm32f411xe.s        启动文件
-├─ Dart_v1.ioc                     STM32CubeMX 工程
-├─ .gitignore
-└─ README.md
-```
-
-## 9. 当前限制与后续计划
-
-当前版本主要用于底层硬件验证，尚未形成完整比赛动作逻辑：
-
-- 四路舵机只能同步设置同一个脉宽，尚未抽象为独立机构动作；
-- OpenMV 目标数据目前主要通过 USART2 输出，尚未闭环控制执行机构；
-- IMU 默认关闭，姿态结果尚未接入飞镖动作决策；
-- 电池功能提供即时电压，不包含电量百分比、低压告警和关机保护；
-- USART2 命令协议是调试协议，尚无校验、序号或可靠重传；
-- 尚未加入自动化单元测试，关键功能需结合真实硬件验证。
-
-下一阶段计划基于现有舵机、视觉、IMU 和电池能力，设计飞镖行动状态机，并逐步完成动作编排、安全互锁、异常恢复和整机联调。
-
-## 10. 安全注意事项
-
-- 舵机和飞镖机构调试前，应确保运动范围内无人且无易损物；
-- 首次运行新动作时建议拆除弹射载荷，使用限流电源并准备物理断电；
-- 不要将高于 MCU 模拟输入允许范围的电压直接接入 PC4；必须经过正确分压，并确保 ADC 引脚电压不超过 VDDA；
-- STM32 与 OpenMV、调试串口设备必须共地，并确认双方逻辑电平兼容；
-- 修改舵机脉宽前应核对具体舵机和机械限位，避免堵转；
-- PB0 关机输出依赖外部电源保持/切断电路，脱离配套硬件时不要假定它能直接关闭 MCU 电源。
+本项目包含可运动的舵机和飞镖机构。任何硬件动作前都应卸载危险载荷、清空运动范围、限制电流并准备物理断电。完整风险、验证缺口、保护措施和关闭条件统一维护在 [风险与验证缺口](docs/context/RISKS.md)。
 
 ## 11. 仓库
 
