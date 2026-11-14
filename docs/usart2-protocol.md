@@ -1,6 +1,6 @@
-# USART2 通信协议（当前 v2 工作区）
+# USART2 通信协议（当前 v1 结束工作区）
 
-本文是当前固件 `Core/Src/main.c`、`Core/Src/flight_log_csv.c`、`Core/Src/flight_log.c` 和 `tools/flight_log.py` 所实现的 USART2 协议说明，供串口主机/自动化软件开发使用；不代表已完成 Keil 构建或实机测试。操作安全与限制见 [风险清单](context/RISKS.md)。
+本文是当前固件 `Core/Src/main.c`、`Core/Src/flight_log_csv.c`、`Core/Src/flight_log.c` 和 `tools/flight_log.py` 所实现的 USART2 协议说明，供串口主机/自动化软件开发使用；不代表姿态控制可用、已完成 Keil 构建或实机测试。操作安全与限制见 [风险清单](context/RISKS.md)。
 
 ## 物理层和会话
 

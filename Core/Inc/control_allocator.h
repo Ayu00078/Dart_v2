@@ -4,6 +4,7 @@
 
 typedef struct
 {
+  /* 分配结果中的 residual 是模型实现值减请求值，不是实机测量误差。 */
   float fin_rad[4];
   FlightVec3 achieved;
   FlightVec3 residual;

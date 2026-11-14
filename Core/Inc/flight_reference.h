@@ -4,6 +4,7 @@
 
 typedef struct
 {
+  /* 当前只是姿态参考流程状态，不是目标视线或视觉制导状态。 */
   FlightQuat q_ref;
   FlightQuat previous_q_ref;
   FlightVec3 omega_ref;

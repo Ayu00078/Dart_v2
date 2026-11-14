@@ -4,6 +4,8 @@
 #define FLIGHT_PI 3.14159265358979323846f
 #define FLIGHT_EPSILON 1.0e-6f
 
+/* 本文件只提供小型向量/四元数运算；不包含导航、传感器或执行器语义。 */
+
 uint8_t FlightMath_IsFinite(float value)
 {
   return (value == value && value <= 3.4028234e+38f &&
@@ -101,6 +103,7 @@ FlightVec3 FlightMath_QuatRotate(FlightQuat q, FlightVec3 v)
 
 FlightQuat FlightMath_QuatZYX(float yaw, float pitch, float roll)
 {
+  /* 按 Z(偏航)-Y(俯仰)-X(滚转)顺序构造欧拉角四元数。 */
   float cr=cosf(roll*0.5f), sr=sinf(roll*0.5f);
   float cp=cosf(pitch*0.5f), sp=sinf(pitch*0.5f);
   float cy=cosf(yaw*0.5f), sy=sinf(yaw*0.5f);

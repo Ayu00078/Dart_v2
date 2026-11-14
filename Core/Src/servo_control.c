@@ -13,6 +13,8 @@ static volatile uint32_t frame_count;
 static volatile uint32_t frame_tick_ms;
 static FlightConfig servo_config;
 
+/* pending 在控制循环写入，queued 在 PWM 帧边界提交，applied 用于日志和模型反馈。 */
+
 static uint32_t Lock(void)
 {
   uint32_t p=__get_PRIMASK(); __disable_irq(); return p;

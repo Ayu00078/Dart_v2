@@ -37,14 +37,13 @@ main.c
 ├─ spi.c -> bmi088.c        BMI088 总线与驱动
 ├─ imu_task.c -> attitude.c 实际 dt、静止校准与姿态传播
 ├─ flight_math.c            纯 C 四元数/向量数学
-├─ flight_reference.c       名义弹道姿态和 SO(3) 参考整形
-├─ flight_control.c         三轴姿态/角速度串级控制
+├─ flight_reference.c       名义弹道姿态和参考整形（当前仅为流程框架）
+├─ flight_control.c         三轴姿态/角速度串级控制（当前算法不可用）
 ├─ control_allocator.c      四变量有界加权最小二乘
 ├─ flight_log.c             RAM 预触发、冻结和 64 字节记录序列化
 └─ flight_log_csv.c         冻结记录的姿态与四路 PWM 文本格式化
 
-主循环 `V2FlightTask` 串接状态机、参考、控制、分配、PWM 和日志；
-当前示例配置标记为已标定但参数未实测，可能通过软件布防门控。主机日志工具位于 `tools/flight_log.py`，串口文本导出由 `0` 命令触发。
+主循环 `V2FlightTask` 串接状态机、参考、控制、分配、PWM 和日志；该链路是当前流程参考，不代表姿态控制可用。当前示例配置标记为已标定但参数未实测，可能通过软件布防门控。主机日志工具位于 `tools/flight_log.py`，串口文本导出由 `0` 命令触发。当前没有机头方向向量 `face_dir_nav`、QEKF、视觉目标闭环或实际速度方向估计。
 ```
 
 ## 版本与工具映射

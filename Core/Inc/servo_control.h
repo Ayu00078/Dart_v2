@@ -4,6 +4,7 @@
 #include "flight_config.h"
 #include "tim.h"
 
+/* 舵机输出采用 pending -> queued -> applied 的整帧双缓冲提交。 */
 void ServoControl_Init(const FlightConfig *config);
 uint8_t ServoControl_Publish(const float fin_rad[4]);
 uint8_t ServoControl_Stop(void);

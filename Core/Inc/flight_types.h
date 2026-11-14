@@ -7,7 +7,9 @@
 #define FLIGHT_SERVO_COUNT 4U
 #define FLIGHT_PROFILE_MAX_POINTS 8U
 
+/* 四元数采用 w + xi + yj + zk 排列；具体 q_nb 方向需与姿态实现一起核对。 */
 typedef struct { float w, x, y, z; } FlightQuat;
+/* 三轴向量，单位由字段上下文决定；控制核心中的角速度为 rad/s。 */
 typedef struct { float x, y, z; } FlightVec3;
 
 typedef enum

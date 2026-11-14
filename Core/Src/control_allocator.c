@@ -7,6 +7,11 @@
 #define ALLOC_LOW 1U
 #define ALLOC_HIGH 2U
 
+/*
+ * 对四个舵面分别枚举“自由/下限/上限”三种状态，共 3^4 个组合。
+ * 这是有界最小二乘分配，不代表 servo_e 已经由真实气动试验辨识。
+ */
+
 static uint8_t CholeskySolve(float a[4][4],float b[4],uint8_t n,float x[4])
 {
   float l[4][4]={{0}}; uint8_t i,j,k;
@@ -42,6 +47,7 @@ uint8_t ControlAllocator_Update(const FlightConfig *c,FlightVec3 req,float dt,
   }
   for(code=0U;code<ALLOC_COMBINATIONS;code++)
   {
+    /* 固定触及边界的舵面后，对剩余自由变量求解加权最小二乘。 */
     uint8_t mode[4],free_index[4],nf=0U; uint32_t q=code;
     float fixed[4]={0}, x[4]={0}, a[4][4]={{0}},b[4]={0},cost=0.0f;
     uint8_t valid=1U;

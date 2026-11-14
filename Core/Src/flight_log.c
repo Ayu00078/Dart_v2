@@ -12,6 +12,8 @@ static uint8_t frozen;
 static uint8_t freeze_reason;
 static uint32_t quantization_clips;
 
+/* 日志先写入触发前环形缓存；触发后转为线性记录，冻结后只读。 */
+
 void FlightLog_Init(void) { FlightLog_Clear(); }
 
 void FlightLog_Clear(void)

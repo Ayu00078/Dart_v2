@@ -5,6 +5,8 @@
 #define Q14_SCALE 16384.0f
 #define RAD_TO_DEG_X10 572.95779513f
 
+/* CSV 中角度/角速度/控制量均为定点缩放整数，具体倍率见协议文档。 */
+
 static uint8_t EulerX10(const int16_t q14[4], long out[3])
 {
   float w=(float)q14[0]/Q14_SCALE, x=(float)q14[1]/Q14_SCALE;

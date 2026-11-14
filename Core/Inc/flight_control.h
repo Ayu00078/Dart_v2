@@ -4,6 +4,7 @@
 
 typedef struct
 {
+  /* 串级控制器的滤波、积分和上一周期状态；当前算法仅供流程参考。 */
   FlightVec3 integral;
   FlightVec3 previous_omega_sp;
   FlightVec3 previous_gyro;
@@ -16,6 +17,7 @@ typedef struct
 } FlightControlState;
 
 void FlightControl_Reset(FlightControlState *state);
+/* 姿态四元数误差 -> 角速度设定 -> 三轴控制请求。不会产生目标视线控制。 */
 uint8_t FlightControl_Update(const FlightConfig *config,const IMU_Sample *imu,
                              const AttitudeReference *ref,
                              const ActuatorFeedback *previous,float dt_s,

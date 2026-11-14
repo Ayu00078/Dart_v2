@@ -5,6 +5,11 @@
 #define FLIGHT_PI 3.14159265358979323846f
 #define FLIGHT_DEG_TO_RAD (FLIGHT_PI/180.0f)
 
+/*
+ * 当前参考器只生成名义姿态参考：发射姿态锚点、弹道角变化和配置偏置。
+ * 它没有相机目标、机头方向 face_dir_nav 或实际速度方向输入，不能视为制导器。
+ */
+
 static float ProfileValue(const FlightConfig *c,float t,uint8_t pitch)
 {
   uint8_t i;
@@ -66,6 +71,7 @@ uint8_t FlightReference_Update(const FlightConfig *c,FlightReferenceState *s,
      !FlightMath_IsFinite(c->reference_omega_max_rps)||c->reference_omega_max_rps<=0.0f||
      !FlightMath_IsFinite(c->reference_alpha_max_rps2)||c->reference_alpha_max_rps2<=0.0f)
     return 0U;
+  /* 以发射后的飞行时间计算名义弹道；time 单位为秒。 */
   t=fmaxf(0.0f,time+c->release_offset_s);
   vh=c->v0_mps*cosf(c->theta0_rad);
   vz=c->v0_mps*sinf(c->theta0_rad)-c->gravity_mps2*t;
@@ -76,6 +82,7 @@ uint8_t FlightReference_Update(const FlightConfig *c,FlightReferenceState *s,
   psi=s->launch_yaw_rad-ProfileValue(c,t,0U)*FLIGHT_DEG_TO_RAD;
   dPitch=(ProfileValue(c,t+h,1U)-pprev)*FLIGHT_DEG_TO_RAD/(2.0f*h);
   dLeft=(ProfileValue(c,t+h,0U)-lprev)*FLIGHT_DEG_TO_RAD/(2.0f*h);
+  /* 当前方案把弹道仰角变化映射到 roll；该约定已被实飞证明不可直接使用。 */
   roll=s->launch_roll_rad+(c->theta0_rad-theta)+
        ProfileValue(c,t,1U)*FLIGHT_DEG_TO_RAD+c->roll_trim_rad;
   roll_rate=-theta_dot+dPitch;
