@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include "bmi088.h"
+#include "flight_types.h"
 
 typedef enum
 {
@@ -36,12 +37,17 @@ typedef struct
   uint32_t accel_overrun_count;
   uint32_t spi_error_count;
   uint32_t attitude_update_count;
+  uint32_t gyro_clip_count;
+  uint32_t accel_clip_count;
 } IMU_Status;
 
 void IMU_Init(SPI_HandleTypeDef *spi);
 void IMU_Task(void);
 void IMU_OnDataReady(uint16_t gpio_pin);
 const IMU_Status *IMU_GetStatus(void);
+uint8_t IMU_CopyLatest(IMU_Sample *out);
+void IMU_SetFlightMode(uint8_t flight_mode);
+uint8_t IMU_SetInstallMatrix(const float matrix[3][3]);
 
 #ifdef __cplusplus
 }

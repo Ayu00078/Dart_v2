@@ -23,7 +23,14 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "usart.h"
+#include "tim.h"
+#include "servo_control.h"
 /* USER CODE END Includes */
+
+void TIM2_IRQHandler(void)
+{
+  HAL_TIM_IRQHandler(&htim2);
+}
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN TD */

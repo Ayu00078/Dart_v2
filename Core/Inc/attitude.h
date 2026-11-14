@@ -1,6 +1,8 @@
 #ifndef ATTITUDE_H
 #define ATTITUDE_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -22,6 +24,9 @@ typedef struct
 void Attitude_Init(Attitude *attitude, const float accel_mps2[3]);
 void Attitude_Update(Attitude *attitude, const float gyro_rps[3],
                      const float accel_mps2[3], float dt);
+uint8_t Attitude_UpdateMode(Attitude *attitude, const float gyro_rps[3],
+                            const float accel_mps2[3], float dt,
+                            uint8_t gravity_feedback);
 
 #ifdef __cplusplus
 }

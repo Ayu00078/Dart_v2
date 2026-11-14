@@ -57,19 +57,27 @@ void Attitude_Init(Attitude *attitude, const float accel_mps2[3])
 void Attitude_Update(Attitude *attitude, const float gyro_rps[3],
                      const float accel_mps2[3], float dt)
 {
-  float gx = gyro_rps[0];
-  float gy = gyro_rps[1];
-  float gz = gyro_rps[2];
-  float accel_sq = accel_mps2[0] * accel_mps2[0] +
-                   accel_mps2[1] * accel_mps2[1] +
-                   accel_mps2[2] * accel_mps2[2];
-  float q0 = attitude->q0;
-  float q1 = attitude->q1;
-  float q2 = attitude->q2;
-  float q3 = attitude->q3;
-  float reciprocal_norm;
+  (void)Attitude_UpdateMode(attitude, gyro_rps, accel_mps2, dt, 1U);
+}
 
-  if ((accel_sq > ATTITUDE_ACCEL_MIN_SQ) && (accel_sq < ATTITUDE_ACCEL_MAX_SQ))
+uint8_t Attitude_UpdateMode(Attitude *attitude, const float gyro_rps[3],
+                            const float accel_mps2[3], float dt,
+                            uint8_t gravity_feedback)
+{
+  float gx, gy, gz;
+  float qn0, qn1, qn2, qn3;
+  float accel_sq, q0, q1, q2, q3, reciprocal_norm;
+
+  if (attitude==0 || gyro_rps==0 || accel_mps2==0 || dt<=0.0f || dt>=0.020f ||
+      dt!=dt || gyro_rps[0]!=gyro_rps[0] || gyro_rps[1]!=gyro_rps[1] ||
+      gyro_rps[2]!=gyro_rps[2] || accel_mps2[0]!=accel_mps2[0] ||
+      accel_mps2[1]!=accel_mps2[1] || accel_mps2[2]!=accel_mps2[2]) return 0U;
+  gx=gyro_rps[0]; gy=gyro_rps[1]; gz=gyro_rps[2];
+  accel_sq=accel_mps2[0]*accel_mps2[0]+accel_mps2[1]*accel_mps2[1]+accel_mps2[2]*accel_mps2[2];
+  q0=attitude->q0; q1=attitude->q1; q2=attitude->q2; q3=attitude->q3;
+
+  if ((gravity_feedback != 0U) && (accel_sq > ATTITUDE_ACCEL_MIN_SQ) &&
+      (accel_sq < ATTITUDE_ACCEL_MAX_SQ))
   {
     float ax;
     float ay;
@@ -102,17 +110,15 @@ void Attitude_Update(Attitude *attitude, const float gyro_rps[3],
   gx *= 0.5f * dt;
   gy *= 0.5f * dt;
   gz *= 0.5f * dt;
-  attitude->q0 += -q1 * gx - q2 * gy - q3 * gz;
-  attitude->q1 +=  q0 * gx + q2 * gz - q3 * gy;
-  attitude->q2 +=  q0 * gy - q1 * gz + q3 * gx;
-  attitude->q3 +=  q0 * gz + q1 * gy - q2 * gx;
-  reciprocal_norm = 1.0f / sqrtf(attitude->q0 * attitude->q0 +
-                                  attitude->q1 * attitude->q1 +
-                                  attitude->q2 * attitude->q2 +
-                                  attitude->q3 * attitude->q3);
-  attitude->q0 *= reciprocal_norm;
-  attitude->q1 *= reciprocal_norm;
-  attitude->q2 *= reciprocal_norm;
-  attitude->q3 *= reciprocal_norm;
+  qn0=q0-q1*gx-q2*gy-q3*gz;
+  qn1=q1+q0*gx+q2*gz-q3*gy;
+  qn2=q2+q0*gy-q1*gz+q3*gx;
+  qn3=q3+q0*gz+q1*gy-q2*gx;
+  reciprocal_norm=sqrtf(qn0*qn0+qn1*qn1+qn2*qn2+qn3*qn3);
+  if(reciprocal_norm!=reciprocal_norm||reciprocal_norm<1.0e-6f) return 0U;
+  reciprocal_norm=1.0f/reciprocal_norm;
+  attitude->q0=qn0*reciprocal_norm; attitude->q1=qn1*reciprocal_norm;
+  attitude->q2=qn2*reciprocal_norm; attitude->q3=qn3*reciprocal_norm;
   UpdateEuler(attitude);
+  return 1U;
 }

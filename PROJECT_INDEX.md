@@ -13,7 +13,9 @@
 | 接续当前开发工作 | [docs/context/NOW.md](docs/context/NOW.md) | 其中列出的证据入口 |
 | 定位目录、工程配置或修改对象 | [docs/context/MAP.md](docs/context/MAP.md) | `Dart_v1.ioc`、Keil 工程或命中的源码片段 |
 | 构建、烧录、串口验证或 Git 同步 | [docs/context/RUNBOOK.md](docs/context/RUNBOOK.md) 对应操作 | [README.md](README.md) 中相关协议说明 |
+| 为自动化软件实现 USART2 命令、调试行和日志解析 | [docs/usart2-protocol.md](docs/usart2-protocol.md) | 对应 `Core/Src/main.c`、`tools/flight_log.py` |
 | 飞镖调试 v1 的串口命令、状态机或硬件试验 | [docs/flight-control-test.md](docs/flight-control-test.md) | [docs/context/NOW.md](docs/context/NOW.md) 当前阶段 |
+| 实施飞镖调试 v2 的完整姿态闭环、四舵面分配或飞行日志 | [docs/flight-control-v2-implementation-plan.md](docs/flight-control-v2-implementation-plan.md) | 对应源码与试验说明；方案不代表已实现或硬件验证 |
 | 创建 GitHub 可下载版本 | [docs/context/RUNBOOK.md](docs/context/RUNBOOK.md) 的版本标签章节 | GitHub 标签及源码 ZIP |
 | 评估或改变既有选择 | [docs/context/DECISIONS.md](docs/context/DECISIONS.md) | 决策来源及相关实现 |
 | 涉及舵机、电源、电池、通信或验证缺口 | [docs/context/RISKS.md](docs/context/RISKS.md) 对应条目 | 对应源码、配置或硬件证据 |

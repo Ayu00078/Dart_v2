@@ -19,6 +19,7 @@
 | --- | --- | --- |
 | `Dart_v1.ioc` | 时钟、引脚、ADC、SPI、定时器、UART 等 CubeMX 配置 | 对应 `Core/Src` 初始化文件及 Keil 工程文件 |
 | `MDK-ARM/Dart_v1.uvprojx` | 编译目标、源文件组、宏、包含路径和输出 | 新增/删除源文件及 HAL 模块时核对 |
+| `Core/Src/tim.c` 与 `Dart_v1.ioc` | TIM2/TIM3 舵机 PWM、TIM2 TRGO 与 TIM3 ITR1 同步 | 定时器同步和 50 Hz 波形修改时两处核对 |
 | `Core/Src/main.c` | 初始化顺序、主循环和使用者交互 | 相关外设句柄、回调和 README 行为说明 |
 | `.gitignore` | 构建产物、日志和用户态文件边界 | 新工具产生文件时核对是否应跟踪 |
 
@@ -27,13 +28,23 @@
 ```text
 main.c
 ├─ adc.c                    电池采样外设
-├─ tim.c                    四路舵机与蜂鸣器 PWM
+├─ tim.c                    四路舵机与蜂鸣器 PWM；TIM2 同步 TIM3
+├─ servo_control.c          双缓冲、整帧 CCR 提交与已应用脉宽
 ├─ usart.c
 │  ├─ USART2               用户控制与调试输出
 │  └─ USART6               OpenMV 通信
 ├─ openmv_task.c            视觉握手与目标帧解析
 ├─ spi.c -> bmi088.c        BMI088 总线与驱动
-└─ imu_task.c -> attitude.c 校准、调度与姿态解算
+├─ imu_task.c -> attitude.c 实际 dt、静止校准与姿态传播
+├─ flight_math.c            纯 C 四元数/向量数学
+├─ flight_reference.c       名义弹道姿态和 SO(3) 参考整形
+├─ flight_control.c         三轴姿态/角速度串级控制
+├─ control_allocator.c      四变量有界加权最小二乘
+├─ flight_log.c             RAM 预触发、冻结和 64 字节记录序列化
+└─ flight_log_csv.c         冻结记录的姿态与四路 PWM 文本格式化
+
+主循环 `V2FlightTask` 串接状态机、参考、控制、分配、PWM 和日志；
+当前示例配置标记为已标定但参数未实测，可能通过软件布防门控。主机日志工具位于 `tools/flight_log.py`，串口文本导出由 `0` 命令触发。
 ```
 
 ## 版本与工具映射
