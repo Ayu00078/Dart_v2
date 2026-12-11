@@ -1,0 +1,3 @@
+#ifndef BIT_OPEN_LOCAL_SAVE_H
+#define BIT_OPEN_LOCAL_SAVE_H
+#endif

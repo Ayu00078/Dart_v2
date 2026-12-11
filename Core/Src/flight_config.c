@@ -49,8 +49,10 @@ void FlightConfig_LoadExample(FlightConfig *c)
   c->reference_k_s=1.0f; c->reference_omega_max_rps=1.0f;
   c->reference_alpha_max_rps2=3.0f; c->gyro_lpf_hz=35.0f;
   c->derivative_lpf_hz=20.0f; c->allocator_lambda=0.01f;
-  c->sensor_to_body[0][1]=1.0f;
-  c->sensor_to_body[1][0]=-1.0f;
+  /* Raw BMI088 sensor axes -> dart/body axes. Confirmed installation:
+   * body X = -sensor X, body Y = -sensor Y, body Z = sensor Z. */
+  c->sensor_to_body[0][0]=-1.0f;
+  c->sensor_to_body[1][1]=-1.0f;
   c->sensor_to_body[2][2]=1.0f;
   for (i=0U;i<3U;i++)
   {
@@ -75,10 +77,10 @@ void FlightConfig_LoadExample(FlightConfig *c)
     c->servo_trim_us[i]=(float)SERVO_PWM_CENTER_US;
     c->servo_min_us[i]=(float)SERVO_PWM_MIN_US;
     c->servo_max_us[i]=(float)SERVO_PWM_MAX_US;
-    c->servo_us_per_rad_pos[i]=400.0f;
-    c->servo_us_per_rad_neg[i]=400.0f; c->servo_direction[i]=1.0f;
-    c->fin_min_rad[i]=-(float)SERVO_PWM_MAX_DEVIATION_US/c->servo_us_per_rad_neg[i];
-    c->fin_max_rad[i]=(float)SERVO_PWM_MAX_DEVIATION_US/c->servo_us_per_rad_pos[i];
+    c->servo_us_per_rad_pos[i]=SERVO_US_PER_RAD;
+    c->servo_us_per_rad_neg[i]=SERVO_US_PER_RAD; c->servo_direction[i]=1.0f;
+    c->fin_min_rad[i]=SERVO_FIN_MIN_RAD;
+    c->fin_max_rad[i]=SERVO_FIN_MAX_RAD;
     c->fin_rate_max_rps[i]=2.0f; c->servo_tau_s[i]=0.10f;
     c->axis_accel_scale[i]=1.0f;
   }

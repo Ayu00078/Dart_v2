@@ -68,3 +68,9 @@ main.c
 ## 核验记录
 
 - 2026-10-17：映射范围限于项目根目录、已有 README 和已确认工程入口；未遍历厂商驱动或构建产物。
+
+## 开源控制移植映射
+
+- `Core/Src/bit_open_control.c`：本机适配入口，负责 IMU 样本、QEKF 快照、阶段状态和舵面输出。
+- `Core/Src/bit_open/`：开源算法及兼容头；`wing.c` 保留完整 20,001 项平方根查表。
+- `Core/Inc/bit_open_control.h`：适配接口；`MDK-ARM/Dart_v1.uvprojx` 已列入新增源文件和 include path。

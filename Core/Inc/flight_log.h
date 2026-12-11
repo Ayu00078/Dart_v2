@@ -3,8 +3,8 @@
 
 #include "flight_types.h"
 
-#define FLIGHT_LOG_CAPACITY 1024U
-#define FLIGHT_LOG_PRETRIGGER 100U
+#define FLIGHT_LOG_CAPACITY 64U
+#define FLIGHT_LOG_PRETRIGGER 8U
 
 typedef struct
 {

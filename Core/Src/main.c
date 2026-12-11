@@ -1,4 +1,4 @@
-/* USER CODE BEGIN Header */
+﻿/* USER CODE BEGIN Header */
 /**
   ******************************************************************************
   * @file           : main.c
@@ -37,6 +37,7 @@
 #include "servo_limits.h"
 #include "flight_log.h"
 #include "flight_log_csv.h"
+#include "bit_open_control.h"
 #include <stdio.h>
 #include <string.h>
 /* USER CODE END Includes */
@@ -75,7 +76,7 @@ typedef enum
 #define SERVO_3_LANDING_PULSE_US 1620U
 #define SERVO_4_LANDING_PULSE_US 1620U
 #define SERVO_PWM_PERIOD_US 20000U
-#define FLIGHT_AUTO_ARM_DELAY_MS 3000U
+#define FLIGHT_AUTO_ARM_DELAY_MS 0xB4UL
 #define ARM_BEEP_LENGTH_MS 150U
 #define ARM_BEEP_INTERVAL_MS 300U
 #define ARM_BEEP_TOTAL_MS (ARM_BEEP_INTERVAL_MS + ARM_BEEP_LENGTH_MS)
@@ -186,6 +187,7 @@ static uint8_t v2_pulse_history_count;
 static uint32_t v2_log_tick;
 static uint32_t v2_finish_tick;
 static ControlRequest v2_last_request;
+static BitOpenControl bit_open_control;
 static uint8_t log_export_active;
 static uint32_t log_session;
 static uint32_t log_export_crc;
@@ -263,6 +265,7 @@ static void V2EnterFault(FlightError error)
   flight_v2_state=FLIGHT_STATE_FAULT;
   flight_v2_error=error;
   IMU_SetFlightMode(0U);
+  (void)ServoControl_Stop();
   FlightLog_Freeze((uint8_t)error);
 }
 
@@ -569,6 +572,7 @@ static uint8_t ArmFlight(uint32_t now)
   v2_allocation_flags=0UL;
   FlightReference_ClearAnchor(&reference_state);
   FlightControl_Reset(&control_state);
+  BitOpenControl_Reset(&bit_open_control);
   launch_candidate = 0U;
   roll_was_negative = 0U;
   roll_positive_count = 0U;
@@ -819,6 +823,7 @@ static void V2FlightTask(uint32_t now)
       IMU_GetStatus()->state==IMU_STATE_ERROR)
   { V2EnterFault(FLIGHT_ERROR_IMU_STALE); return; }
   if (flight_v2_state==FLIGHT_STATE_BENCH && !v2_auto_arm_attempted &&
+      FLIGHT_AUTO_ARM_DELAY_MS != 0xFFFFFFFFUL &&
       (uint32_t)(now-v2_imu_ready_tick)>=FLIGHT_AUTO_ARM_DELAY_MS)
   {
     v2_auto_arm_attempted=1U;
@@ -852,6 +857,7 @@ static void V2FlightTask(uint32_t now)
     if (!IMU_CopyLatest(&sample)||sample.sequence==v2_last_imu_sequence) return;
     v2_last_imu_sequence=sample.sequence;
     v2_last_sample_tick=now;
+    BitOpenControl_ObservePrelaunch(&bit_open_control,&sample);
     if (FlightMath_VecNorm(sample.accel_mps2)>=FLIGHT_LAUNCH_ACCEL_MPS2)
     {
       if (!v2_candidate)
@@ -869,6 +875,7 @@ static void V2FlightTask(uint32_t now)
         v2_candidate=0U; v2_launch_tick=now; flight_v2_state=FLIGHT_STATE_LAUNCH_GUARD;
         FlightLog_Trigger();
         IMU_SetFlightMode(1U); FlightControl_Reset(&control_state);
+        bit_open_control.last_sequence=0xFFFFFFFFUL;
         FlightReference_Reset(&reference_state,sample.q_nb);
       }
     }
@@ -916,9 +923,6 @@ static void V2FlightTask(uint32_t now)
   if ((uint32_t)(now-v2_last_control_tick)<5U) return;
   {
     uint32_t elapsed=(uint32_t)(now-v2_last_control_tick);
-    float dt=(float)elapsed*0.001f;
-    AttitudeReference ref; ControlRequest req; AllocationResult allocation;
-    uint16_t pulses[4]; uint32_t frame,commit_tick; uint8_t i;
     v2_last_control_tick=now;
     if(elapsed>=20U) { V2EnterFault(FLIGHT_ERROR_IMU_STALE); return; }
     if(elapsed>10U) return;
@@ -932,6 +936,26 @@ static void V2FlightTask(uint32_t now)
     if(sample.flags&IMU_FLAG_GYRO_CLIPPED)
     { V2EnterFault(FLIGHT_ERROR_IMU_CLIPPED); return; }
     v2_last_imu_sequence=sample.sequence;
+    {
+      float bit_fin[4];
+      uint8_t weightless=(sample.accel_mps2.x*sample.accel_mps2.x+
+                          sample.accel_mps2.y*sample.accel_mps2.y+
+                          sample.accel_mps2.z*sample.accel_mps2.z < 4.0f)?1U:0U;
+      if(!BitOpenControl_Update(&bit_open_control,&sample,&flight_config,
+             (uint32_t)(now-v2_launch_tick),weightless,bit_fin))
+      { V2EnterFault(FLIGHT_ERROR_MATH); return; }
+      if(bit_open_control.phase==BIT_OPEN_PHASE_FINISHED)
+      { V2FinishFlight(now); return; }
+      if(!ServoControl_Publish(bit_fin))
+      { V2EnterFault(FLIGHT_ERROR_ALLOCATOR); return; }
+      return;
+    }
+    /* Legacy reference/control/allocator path is retained for comparison only;
+       the open-source controller above owns the PWM frame. */
+#if 0
+    float dt=(float)elapsed*0.001f;
+    AttitudeReference ref; ControlRequest req; AllocationResult allocation;
+    uint16_t pulses[4]; uint32_t frame,commit_tick; uint8_t i;
     if (!FlightReference_Update(&flight_config,&reference_state,dt,
           (float)(now-v2_launch_tick)*0.001f,&ref) ||
         !FlightControl_Update(&flight_config,&sample,&ref,&v2_feedback,dt,
@@ -1029,6 +1053,7 @@ static void V2FlightTask(uint32_t now)
     }
     if ((uint32_t)(now-v2_launch_tick)>=4000U)
     { V2FinishFlight(now); }
+#endif
   }
 }
 
@@ -1160,11 +1185,15 @@ int main(void)
   MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
   FlightConfig_LoadExample(&flight_config);
-  if (!IMU_SetInstallMatrix(flight_config.sensor_to_body))
+  if (!IMU_SetInstallMatrix((const float (*)[3])flight_config.sensor_to_body))
   {
     Error_Handler();
   }
   FlightLog_Init();
+  if (!BitOpenControl_Init(&bit_open_control))
+  {
+    Error_Handler();
+  }
   ServoControl_Init(&flight_config);
   HAL_NVIC_SetPriority(TIM2_IRQn, 0U, 0U);
   HAL_NVIC_EnableIRQ(TIM2_IRQn);
