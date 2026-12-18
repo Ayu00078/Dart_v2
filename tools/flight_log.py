@@ -12,7 +12,7 @@ import zlib
 from pathlib import Path
 
 FRAME = struct.Struct("<4sBBHIIHH")
-RECORD = struct.Struct("<IHH8h3h3h4H9hH")
+RECORD = struct.Struct("<IBBBB12h3h3h4h4H3BB")
 
 
 def read_line(port, timeout_s: float = 5.0) -> bytes:
@@ -29,7 +29,7 @@ def parse_frame(frame: bytes, session: int, offset: int) -> bytes:
         raise ValueError("short DLG2 frame")
     magic, version, kind, header_len, got_session, got_offset, payload_len, reserved = FRAME.unpack_from(frame)
     if (magic, version, kind, header_len, got_session, got_offset, reserved) != (
-        b"DLG2", 1, 1, FRAME.size, session, offset, 0
+        b"DLG2", 2, 1, FRAME.size, session, offset, 0
     ):
         raise ValueError("DLG2 header does not match requested session and offset")
     if payload_len > 128 or len(frame) != FRAME.size + payload_len + 4:
@@ -81,20 +81,25 @@ def write_outputs(data: bytes, info: dict[str, int], out_dir: Path) -> None:
     with (out_dir / "flight_log.csv").open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow([
-            "time_us", "imu_sequence_low", "control_dt_us",
-            "q_measured_w_q14", "q_measured_x_q14", "q_measured_y_q14", "q_measured_z_q14",
-            "q_reference_w_q14", "q_reference_x_q14", "q_reference_y_q14", "q_reference_z_q14",
-            "gyro_x_dps", "gyro_y_dps", "gyro_z_dps", "accel_x_mg", "accel_y_mg", "accel_z_mg",
+            "i", "t_ms", "time_us", "imu_sequence_low", "sample_dt_us", "F_flags", "error_code",
+            "roll_measured_deg_x10", "face_vertical_measured_deg_x10", "face_horizontal_measured_deg_x10",
+            "roll_target_deg_x10", "face_vertical_target_deg_x10", "face_horizontal_target_deg_x10",
+            "roll_error_deg_x10", "face_vertical_error_deg_x10", "face_horizontal_error_deg_x10",
+            "roll_output_x10", "face_vertical_output_x10", "face_horizontal_output_x10",
+            "gyro_x_dps_x10", "gyro_y_dps_x10", "gyro_z_dps_x10",
+            "accel_x_mg", "accel_y_mg", "accel_z_mg",
+            "fin_1_deg_x10", "fin_2_deg_x10", "fin_3_deg_x10", "fin_4_deg_x10",
             "pulse_1_us", "pulse_2_us", "pulse_3_us", "pulse_4_us",
-            "omega_sp_x_dps", "omega_sp_y_dps", "omega_sp_z_dps",
-            "nu_request_x_rad_s2", "nu_request_y_rad_s2", "nu_request_z_rad_s2",
-            "nu_applied_model_x_rad_s2", "nu_applied_model_y_rad_s2", "nu_applied_model_z_rad_s2",
-            "state_flags",
+            "fuzzy_kp_roll_x100", "fuzzy_kp_vertical_x100", "fuzzy_kp_horizontal_x100", "control_phase",
         ])
+        records = [RECORD.unpack_from(data, start) for start in range(0, len(data), RECORD.size)]
+        launch_times = [record[0] for record in records if (record[3] & 7) == 4]
+        launch_time_us = launch_times[0] if launch_times else (records[0][0] if records else 0)
         for start in range(0, len(data), RECORD.size):
             row = list(RECORD.unpack_from(data, start))
-            for i in (11, 12, 13, 21, 22, 23, 24, 25, 26, 27, 28, 29):
-                row[i] /= 10.0
+            row[4] *= 100
+            row.insert(0, (row[0] - launch_time_us) // 1000)
+            row.insert(0, start // RECORD.size)
             writer.writerow(row)
     (out_dir / "flight_log_info.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
 

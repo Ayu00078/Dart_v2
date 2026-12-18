@@ -1,5 +1,6 @@
 ﻿#include "bit_open_control.h"
 #include "alg_qekf.h"
+#include "flight_math.h"
 #include "alg_pid.h"
 #include "alg_ballistic_solution.h"
 #include "wing.h"
@@ -59,14 +60,15 @@ static Interval fuzzy_h_range,fuzzy_h_change_range;
 static Interval fuzzy_v_range,fuzzy_v_change_range;
 static Interval fuzzy_r_range,fuzzy_r_change_range;
 static uint8_t table_ready;
+static BitOpenControlLog control_log;
 
-static float deg(float r){return r*57.29577951308232f;}
 static float clampf(float x,float lo,float hi){return x<lo?lo:(x>hi?hi:x);}
 
 uint8_t BitOpenControl_Init(BitOpenControl *c)
 {
   if (c == NULL) return 0U;
   memset(c,0,sizeof(*c)); c->phase=BIT_OPEN_PHASE_GUARD;
+  memset(&control_log,0,sizeof(control_log));
   c->last_sequence=0xFFFFFFFFUL;
   memset(&ins,0,sizeof(ins)); memset(&bmi,0,sizeof(bmi));
   if (!QEKF_Init(&qekf,10.0f,0.01f,1000.0f,1.0f,0.03f)) return 0U;
@@ -89,8 +91,33 @@ uint8_t BitOpenControl_Init(BitOpenControl *c)
   c->initialized=1U;
   return 1U;
 }
-void BitOpenControl_Reset(BitOpenControl *c){ if(c){ c->phase=BIT_OPEN_PHASE_GUARD; c->target_captured=0U; c->snapshot_valid=0U; c->last_sequence=0xFFFFFFFFUL; c->last_snapshot_ms=0U; } snapshot_head=0U; snapshot_count=0U; }
+void BitOpenControl_Reset(BitOpenControl *c)
+{
+  if(c)
+  {
+    c->phase=BIT_OPEN_PHASE_GUARD; c->target_captured=0U; c->snapshot_valid=0U;
+    c->last_sequence=0xFFFFFFFFUL; c->last_snapshot_ms=0U;
+    c->initial_horizontal_deg=0.0f; c->initial_vertical_deg=0.0f;
+    c->initial_roll_deg=0.0f; c->target_roll_deg=0.0f;
+    memset(c->fin_deg,0,sizeof(c->fin_deg));
+  }
+  PID_Clear(&pid_v); PID_Clear(&pid_h); PID_Clear(&pid_r); PID_Clear(&pid_v_omega);
+  FuzzyPID_Clear(&fuzzy_v_omega); FuzzyPID_Clear(&fuzzy_h_omega); FuzzyPID_Clear(&fuzzy_r_omega);
+  memset(&control_log,0,sizeof(control_log)); snapshot_head=0U; snapshot_count=0U;
+}
 uint8_t BitOpenControl_RollbackReady(const BitOpenControl *c){return (c&&c->snapshot_valid)?1U:0U;}
+void BitOpenControl_GetLogData(const BitOpenControl *c,BitOpenControlLog *d)
+{
+  if(!c||!d) return;
+  /* QEKF Euler angles, including continuous roll, are already degrees. */
+  control_log.measured_deg[0]=ins.roll_consequent;
+  control_log.measured_deg[1]=ballistic.face_vertical_angle;
+  control_log.measured_deg[2]=ballistic.face_horizontal_angle_cont;
+  control_log.target_deg[0]=c->target_roll_deg;
+  control_log.target_deg[1]=c->initial_vertical_deg;
+  control_log.target_deg[2]=c->initial_horizontal_deg;
+  *d=control_log;
+}
 static void save_snapshot(void)
 {
   BitSnapshot *s=&snapshots[snapshot_head];
@@ -162,6 +189,9 @@ uint8_t BitOpenControl_Update(BitOpenControl *c,const IMU_Sample *s,const Flight
   uint8_t i;
   (void)cfg;
   if(!c||!s||!out||!c->initialized||!table_ready)return 0U;
+  if(!FlightMath_IsFinite(s->gyro_rps.x)||!FlightMath_IsFinite(s->gyro_rps.y)||
+     !FlightMath_IsFinite(s->gyro_rps.z)||!FlightMath_IsFinite(s->accel_mps2.x)||
+     !FlightMath_IsFinite(s->accel_mps2.y)||!FlightMath_IsFinite(s->accel_mps2.z)) return 0U;
   if(s->sequence==c->last_sequence){memset(out,0,4U*sizeof(float)); return 1U;}
   c->last_sequence=s->sequence;
   update_ins(s,weightless?0U:1U);
@@ -172,7 +202,7 @@ uint8_t BitOpenControl_Update(BitOpenControl *c,const IMU_Sample *s,const Flight
     Alg_BallisticDir_UpdateFromINS(&ballistic,&ins,0U);
     c->initial_horizontal_deg=ballistic.face_horizontal_angle_cont;
     c->initial_vertical_deg=ballistic.face_vertical_angle;
-    c->initial_roll_deg=deg(ins.roll_consequent);
+    c->initial_roll_deg=ins.roll_consequent;
     c->target_roll_deg=(c->initial_roll_deg>=0.0f)?(float)((long)(c->initial_roll_deg/360.0f + 0.5f))*360.0f:(float)((long)(c->initial_roll_deg/360.0f - 0.5f))*360.0f;
     c->target_captured=1U; c->snapshot_valid=1U;
   }
@@ -190,10 +220,12 @@ uint8_t BitOpenControl_Update(BitOpenControl *c,const IMU_Sample *s,const Flight
   alpha_yaw=FuzzyPID_Calc(&fuzzy_h_omega);
 
   PID_SetRef(&pid_r,c->target_roll_deg);
-  PID_SetFdb(&pid_r,deg(ins.roll_consequent));
+  PID_SetFdb(&pid_r,ins.roll_consequent);
   FuzzyPID_SetRef(&fuzzy_r_omega,PID_Calc(&pid_r));
   FuzzyPID_SetFdb(&fuzzy_r_omega,ins.gyro[1]);
   alpha_roll=FuzzyPID_Calc(&fuzzy_r_omega);
+  control_log.output[0]=alpha_roll; control_log.kp[0]=fuzzy_r_omega.kp;
+  control_log.error_deg[0]=fuzzy_r_omega.ref-fuzzy_r_omega.fdb;
 
   if(c->phase==BIT_OPEN_PHASE_STAGE1)
   {
@@ -210,7 +242,16 @@ uint8_t BitOpenControl_Update(BitOpenControl *c,const IMU_Sample *s,const Flight
     PID_SetFdb(&pid_v_omega,ballistic.omega_face_vertical);
     alpha_pitch=PID_Calc(&pid_v_omega);
   }
+  control_log.output[1]=alpha_pitch;
+  control_log.kp[1]=(c->phase==BIT_OPEN_PHASE_STAGE1)?fuzzy_v_omega.kp:pid_v_omega.kp;
+  control_log.output[2]=alpha_yaw; control_log.kp[2]=fuzzy_h_omega.kp;
+  control_log.error_deg[1]=(c->phase==BIT_OPEN_PHASE_STAGE1)?
+    (fuzzy_v_omega.ref-fuzzy_v_omega.fdb):(pid_v_omega.ref-pid_v_omega.fdb);
+  control_log.error_deg[2]=fuzzy_h_omega.ref-fuzzy_h_omega.fdb;
+  if(!FlightMath_IsFinite(alpha_roll)||!FlightMath_IsFinite(alpha_pitch)||
+     !FlightMath_IsFinite(alpha_yaw)) return 0U;
   if(Alg_BallisticDir_InversePlaneOmegaToImuYawPitch(&ballistic,alpha_pitch,alpha_yaw,&imu_yaw,&imu_pitch)!=0)return 0U;
+  if(!FlightMath_IsFinite(imu_yaw)||!FlightMath_IsFinite(imu_pitch)) return 0U;
   wing_set_alpha(&wing,clampf(imu_yaw,-10.0f,10.0f),clampf(imu_pitch,-10.0f,10.0f),clampf(alpha_roll,-10.0f,10.0f));
   for(i=0U;i<4U;i++){c->fin_deg[i]=wing.angle[i]; out[i]=c->fin_deg[i]*0.0174532925199433f;}
   return 1U;

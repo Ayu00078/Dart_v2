@@ -144,17 +144,16 @@ void IMU_Task(void)
   BMI088_RawVector raw;
   float gyro[3];
   uint8_t sample_gap = 0U;
+  /* Flight faults are retryable; initialization/calibration still latch errors. */
+  if(imu_status.state==IMU_STATE_ERROR && flight_mode && latest_sample_valid &&
+     (latest_sample.flags&IMU_FLAG_CALIBRATED))
+  {
+    imu_status.state=IMU_STATE_RUNNING; sample_gap=1U;
+  }
 
   if ((imu_status.state != IMU_STATE_CALIBRATING) &&
       (imu_status.state != IMU_STATE_RUNNING))
   {
-    return;
-  }
-
-  if ((uint32_t)(HAL_GetTick() - last_gyro_drdy_tick) > IMU_GYRO_TIMEOUT_MS)
-  {
-    imu_status.error = BMI088_ERROR_DRDY_TIMEOUT;
-    imu_status.state = IMU_STATE_ERROR;
     return;
   }
 
@@ -167,6 +166,10 @@ void IMU_Task(void)
   }
   if (gyro_sequence == processed_gyro_sequence)
   {
+    if ((uint32_t)(HAL_GetTick() - last_gyro_drdy_tick) > IMU_GYRO_TIMEOUT_MS)
+    {
+      imu_status.error=BMI088_ERROR_DRDY_TIMEOUT; imu_status.state=IMU_STATE_ERROR;
+    }
     return;
   }
   if ((uint32_t)(gyro_sequence - processed_gyro_sequence) > 1U)
@@ -290,6 +293,8 @@ void IMU_Task(void)
     last_sample_cycles = sample_cycles;
     if (dt <= 0.0f || dt >= 0.020f)
     {
+      /* Rebase timing without integrating the unobserved gap. Next sample retries. */
+      previous_gyro[0]=gyro[0]; previous_gyro[1]=gyro[1]; previous_gyro[2]=gyro[2];
       imu_status.error = BMI088_ERROR_DRDY_TIMEOUT;
       imu_status.state = IMU_STATE_ERROR;
       return;
@@ -318,6 +323,7 @@ void IMU_Task(void)
     if (latest_accel_clipped) latest_sample.flags|=IMU_FLAG_ACCEL_CLIPPED;
     if (latest_gyro_clipped) latest_sample.flags|=IMU_FLAG_GYRO_CLIPPED;
     latest_sample_valid=1U;
+    imu_status.error=BMI088_OK;
   }
   imu_status.roll_deg = attitude.roll_deg;
   imu_status.pitch_deg = attitude.pitch_deg;

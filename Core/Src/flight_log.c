@@ -2,6 +2,7 @@
 #include <string.h>
 
 typedef char FlightLogRecordMustBe64Bytes[(sizeof(FlightLogRecord)==64U)?1:-1];
+typedef char FlightLogStorageWithinBudget[(((FLIGHT_LOG_CAPACITY+FLIGHT_LOG_PRETRIGGER)*sizeof(FlightLogRecord))<=16U*1024U)?1:-1];
 
 static FlightLogRecord records[FLIGHT_LOG_CAPACITY];
 static FlightLogRecord pretrigger[FLIGHT_LOG_PRETRIGGER];
@@ -44,6 +45,16 @@ void FlightLog_Append(const FlightLogRecord *r)
 }
 
 void FlightLog_Freeze(uint8_t reason) { frozen=1U; freeze_reason=reason; (void)freeze_reason; }
+void FlightLog_SetLastError(uint8_t error)
+{
+  if(count==0U) return;
+  if(triggered) records[count-1U].error_code=error;
+  else
+  {
+    uint16_t index=(uint16_t)((head+FLIGHT_LOG_PRETRIGGER-1U)%FLIGHT_LOG_PRETRIGGER);
+    pretrigger[index].error_code=error;
+  }
+}
 uint16_t FlightLog_Count(void) { return count; }
 uint8_t FlightLog_IsFrozen(void) { return frozen; }
 uint32_t FlightLog_QuantizationClips(void) { return quantization_clips; }
@@ -69,16 +80,18 @@ uint8_t FlightLog_SerializeRecord(uint16_t index,uint8_t b[64])
 {
   FlightLogRecord r; uint8_t i; uint16_t o=0U;
   if(!b||!FlightLog_Get(index,&r)) return 0U;
-  Put32(&b[o],r.time_us);o+=4U; Put16(&b[o],r.imu_sequence_low);o+=2U;
-  Put16(&b[o],r.control_dt_us);o+=2U;
-  for(i=0U;i<4U;i++) { Put16(&b[o],(uint16_t)r.q_measured_q14[i]);o+=2U; }
-  for(i=0U;i<4U;i++) { Put16(&b[o],(uint16_t)r.q_reference_q14[i]);o+=2U; }
+  Put32(&b[o],r.time_us);o+=4U; b[o++]=r.imu_sequence_low; b[o++]=r.control_dt_100us;
+  b[o++]=r.state_flags; b[o++]=r.error_code;
+  for(i=0U;i<3U;i++) { Put16(&b[o],(uint16_t)r.face_measured_deg_x10[i]);o+=2U; }
+  for(i=0U;i<3U;i++) { Put16(&b[o],(uint16_t)r.face_target_deg_x10[i]);o+=2U; }
+  for(i=0U;i<3U;i++) { Put16(&b[o],(uint16_t)r.control_error_x10[i]);o+=2U; }
+  for(i=0U;i<3U;i++) { Put16(&b[o],(uint16_t)r.control_output_x10[i]);o+=2U; }
   for(i=0U;i<3U;i++) { Put16(&b[o],(uint16_t)r.gyro_dps_x10[i]);o+=2U; }
   for(i=0U;i<3U;i++) { Put16(&b[o],(uint16_t)r.accel_mg[i]);o+=2U; }
+  for(i=0U;i<4U;i++) { Put16(&b[o],(uint16_t)r.fin_deg_x10[i]);o+=2U; }
   for(i=0U;i<4U;i++) { Put16(&b[o],r.applied_pulse_us[i]);o+=2U; }
-  for(i=0U;i<3U;i++) { Put16(&b[o],(uint16_t)r.omega_sp_dps_x10[i]);o+=2U; }
-  for(i=0U;i<3U;i++) { Put16(&b[o],(uint16_t)r.nu_request_x10[i]);o+=2U; }
-  for(i=0U;i<3U;i++) { Put16(&b[o],(uint16_t)r.nu_applied_model_x10[i]);o+=2U; }
-  Put16(&b[o],r.state_flags);
+  for(i=0U;i<3U;i++) b[o++]=r.fuzzy_kp_x100[i];
+  b[o++]=r.reserved;
+  if(o!=64U) return 0U;
   return 1U;
 }

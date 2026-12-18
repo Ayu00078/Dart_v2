@@ -112,7 +112,7 @@ typedef enum
 #define EFFECT_BEEP_LENGTH_MS 180U
 #define EFFECT_BEEP_INTERVAL_MS 300U
 #define EFFECT_LENGTH_MS ((2U * EFFECT_BEEP_INTERVAL_MS) + EFFECT_BEEP_LENGTH_MS)
-#define UART_TX_BUFFER_SIZE 256U
+#define UART_TX_BUFFER_SIZE 512U
 #define IMU_DEBUG_PERIOD_MS 200U
 #define OPENMV_ENABLE 0U
 /* USER CODE END PD */
@@ -186,6 +186,8 @@ static uint8_t v2_pulse_history_head;
 static uint8_t v2_pulse_history_count;
 static uint32_t v2_log_tick;
 static uint32_t v2_finish_tick;
+static uint32_t v2_launch_time_us;
+static uint8_t v2_control_valid;
 static ControlRequest v2_last_request;
 static BitOpenControl bit_open_control;
 static uint8_t log_export_active;
@@ -215,11 +217,14 @@ static uint8_t QueueUartData(const uint8_t *data, uint16_t length);
 static void IMUDebugOutputTask(uint32_t now);
 static void OpenMVDebugOutputTask(void);
 static void V2FlightTask(uint32_t now);
+static void V2FlightControlTask(uint32_t now);
+static void V2LogTask(uint32_t now);
 static int16_t QuantizeLogValue(float value, float scale);
 static uint8_t ParseUnsigned(const char *text, uint8_t length, uint32_t *value);
 static uint32_t Crc32Update(uint32_t crc, const uint8_t *data, uint32_t length);
 static void V2EnterFault(FlightError error);
 static void V2FinishFlight(uint32_t now);
+static void V2AppendLogSample(const IMU_Sample *sample,uint8_t state,uint8_t control_valid);
 static void LogCsvOutputTask(void);
 /* USER CODE END PFP */
 
@@ -232,6 +237,52 @@ static int16_t QuantizeLogValue(float value,float scale)
   if (scaled>32767.0f) { FlightLog_NoteQuantizationClip(); return 32767; }
   if (scaled<-32768.0f) { FlightLog_NoteQuantizationClip(); return -32768; }
   return (int16_t)scaled;
+}
+
+static void V2AppendLogSample(const IMU_Sample *sample,uint8_t state,uint8_t control_valid)
+{
+  FlightLogRecord record;
+  BitOpenControlLog control_log;
+  uint16_t pulse[4];
+  uint8_t i;
+  if(sample==0) return;
+  memset(&record,0,sizeof(record));
+  record.time_us=sample->time_us;
+  record.imu_sequence_low=(uint8_t)sample->sequence;
+  record.control_dt_100us=(uint8_t)((sample->dt_s*1000000.0f)/100.0f);
+  record.state_flags=(uint8_t)(state|((sample->flags&IMU_FLAG_VALID)?1U<<3:0U)|
+    ((sample->flags&IMU_FLAG_GYRO_CLIPPED)?1U<<4:0U)|
+    ((sample->flags&IMU_FLAG_ACCEL_CLIPPED)?1U<<5:0U)|
+    ((sample->flags&IMU_FLAG_SAMPLE_GAP)?1U<<6:0U)|
+    ((sample->flags&IMU_FLAG_CALIBRATED)?1U<<7:0U));
+  record.error_code=(uint8_t)flight_v2_error;
+  {
+    float gyro[3]={sample->gyro_rps.x,sample->gyro_rps.y,sample->gyro_rps.z};
+    float accel[3]={sample->accel_mps2.x,sample->accel_mps2.y,sample->accel_mps2.z};
+    for(i=0U;i<3U;i++)
+    {
+      record.gyro_dps_x10[i]=QuantizeLogValue(gyro[i],572.9578f);
+      record.accel_mg[i]=QuantizeLogValue(accel[i],101.9716f);
+    }
+  }
+  BitOpenControl_GetLogData(&bit_open_control,&control_log);
+  for(i=0U;i<3U;i++)
+  {
+    record.face_measured_deg_x10[i]=QuantizeLogValue(control_log.measured_deg[i],10.0f);
+    record.face_target_deg_x10[i]=QuantizeLogValue(control_log.target_deg[i],10.0f);
+    record.control_error_x10[i]=QuantizeLogValue(control_log.error_deg[i],10.0f);
+    record.control_output_x10[i]=QuantizeLogValue(control_valid?control_log.output[i]:0.0f,10.0f);
+    if(control_log.kp[i]>2.55f) record.fuzzy_kp_x100[i]=255U;
+    else if(control_log.kp[i]>0.0f) record.fuzzy_kp_x100[i]=(uint8_t)(control_log.kp[i]*100.0f+0.5f);
+  }
+  ServoControl_GetApplied(pulse,0,0);
+  for(i=0U;i<4U;i++)
+  {
+    record.fin_deg_x10[i]=QuantizeLogValue(state==FLIGHT_STATE_FLIGHT?bit_open_control.fin_deg[i]:0.0f,10.0f);
+    record.applied_pulse_us[i]=pulse[i];
+  }
+  record.reserved=(uint8_t)bit_open_control.phase;
+  FlightLog_Append(&record);
 }
 
 static uint8_t ParseUnsigned(const char *text,uint8_t length,uint32_t *value)
@@ -262,8 +313,18 @@ static uint32_t Crc32Update(uint32_t crc,const uint8_t *data,uint32_t length)
 
 static void V2EnterFault(FlightError error)
 {
+  if(flight_v2_state==FLIGHT_STATE_LAUNCH_GUARD || flight_v2_state==FLIGHT_STATE_FLIGHT ||
+     flight_v2_state==FLIGHT_STATE_FINISHED)
+  {
+    uint8_t i;
+    /* In flight, reject this update and keep the last published command. */
+    flight_v2_error=error; v2_control_valid=0U;
+    for(i=0U;i<4U;i++) bit_open_control.fin_deg[i]=v2_previous_fin[i]*57.295779513f;
+    return;
+  }
   flight_v2_state=FLIGHT_STATE_FAULT;
   flight_v2_error=error;
+  FlightLog_SetLastError((uint8_t)error);
   IMU_SetFlightMode(0U);
   (void)ServoControl_Stop();
   FlightLog_Freeze((uint8_t)error);
@@ -558,6 +619,8 @@ static uint8_t ArmFlight(uint32_t now)
   servo_output_active = 1U;
   flight_state = FLIGHT_WAIT_LAUNCH;
   flight_v2_state = FLIGHT_STATE_WAIT_LAUNCH;
+  flight_v2_error = FLIGHT_ERROR_NONE;
+  v2_control_valid = 0U;
   v2_auto_arm_attempted = 1U;
   arm_beep_tick = now;
   arm_beep_active = 1U;
@@ -666,7 +729,7 @@ static void HandleFlightCommand(void)
        requested==0U||requested>128U||offset>FlightLog_Count()*64UL||
        requested>FlightLog_Count()*64UL-offset)
     { static const uint8_t e[]="ERR LOG_RANGE\r\n"; (void)QueueUartData(e,sizeof(e)-1U); return; }
-    frame[0]='D';frame[1]='L';frame[2]='G';frame[3]='2';frame[4]=1U;frame[5]=1U;
+    frame[0]='D';frame[1]='L';frame[2]='G';frame[3]='2';frame[4]=2U;frame[5]=1U;
     frame[6]=20U;frame[7]=0U;
     for(j=0U;j<4U;j++) frame[8U+j]=(uint8_t)(log_session>>(8U*j));
     for(j=0U;j<4U;j++) frame[12U+j]=(uint8_t)(offset>>(8U*j));
@@ -782,31 +845,60 @@ static void HandleFlightCommand(void)
                       valid ? (sizeof(uart_reply) - 1U) : (sizeof(uart_error) - 1U));
 }
 
+/* Logging has its own cadence, including failed control iterations. */
+static void V2LogTask(uint32_t now)
+{
+  IMU_Sample sample;
+  uint8_t fresh;
+  if(flight_v2_state!=FLIGHT_STATE_LAUNCH_GUARD &&
+     flight_v2_state!=FLIGHT_STATE_FLIGHT && flight_v2_state!=FLIGHT_STATE_FINISHED) return;
+  if(FlightLog_IsFrozen() || (uint32_t)(now-v2_log_tick)<FLIGHT_LOG_PERIOD_MS) return;
+  memset(&sample,0,sizeof(sample));
+  fresh=IMU_CopyLatest(&sample);
+  fresh=(uint8_t)(fresh && sample.sequence!=v2_last_log_sequence &&
+                 IMU_GetStatus()->state==IMU_STATE_RUNNING &&
+                 IMU_GetStatus()->error==BMI088_OK);
+  v2_last_log_sequence=sample.sequence;
+  if(!fresh)
+  {
+    sample.flags&=~IMU_FLAG_VALID; sample.flags|=IMU_FLAG_SAMPLE_GAP; sample.dt_s=0.0f;
+  }
+  /* Scheduler time keeps advancing even if the cached IMU timestamp stops. */
+  sample.time_us=v2_launch_time_us+(uint32_t)(now-v2_launch_tick)*1000UL;
+  V2AppendLogSample(&sample,(uint8_t)flight_v2_state,(uint8_t)(fresh && v2_control_valid));
+  v2_log_tick=now;
+}
+
 static void V2FlightTask(uint32_t now)
+{
+  /* The flight deadline must not depend on receiving another IMU sample. */
+  if((flight_v2_state==FLIGHT_STATE_LAUNCH_GUARD || flight_v2_state==FLIGHT_STATE_FLIGHT) &&
+     (uint32_t)(now-v2_launch_tick)>=4000U)
+  {
+    flight_v2_state=FLIGHT_STATE_FLIGHT;
+    bit_open_control.phase=BIT_OPEN_PHASE_FINISHED;
+    v2_control_valid=0U; V2FinishFlight(now);
+  }
+  V2FlightControlTask(now);
+  V2LogTask(now);
+  if(flight_v2_state==FLIGHT_STATE_FINISHED &&
+     (uint32_t)(now-v2_finish_tick)>=500U) FlightLog_Freeze(2U);
+}
+
+static void V2FlightControlTask(uint32_t now)
 {
   IMU_Sample sample;
   if((flight_v2_state==FLIGHT_STATE_WAIT_LAUNCH||
       flight_v2_state==FLIGHT_STATE_LAUNCH_GUARD||
       flight_v2_state==FLIGHT_STATE_FLIGHT) &&
-     IMU_GetStatus()->state!=IMU_STATE_RUNNING)
-  { V2EnterFault(FLIGHT_ERROR_IMU_STALE); return; }
+     (IMU_GetStatus()->state!=IMU_STATE_RUNNING || IMU_GetStatus()->error!=BMI088_OK))
+  {
+    v2_last_control_tick=now;
+    V2EnterFault(IMU_GetStatus()->error==BMI088_ERROR_GYRO_CLIPPED?
+                 FLIGHT_ERROR_IMU_CLIPPED:FLIGHT_ERROR_IMU_STALE); return;
+  }
   if (flight_v2_state==FLIGHT_STATE_FINISHED)
   {
-    if ((uint32_t)(now-v2_log_tick)>=5U && IMU_CopyLatest(&sample))
-    {
-      FlightLogRecord record; uint16_t pulse[4]; uint8_t i;
-      memset(&record,0,sizeof(record)); record.time_us=sample.time_us;
-      record.imu_sequence_low=(uint16_t)sample.sequence;
-      record.state_flags=(uint16_t)FLIGHT_STATE_FINISHED;
-      record.q_measured_q14[0]=QuantizeLogValue(sample.q_nb.w,16384.0f);
-      record.q_measured_q14[1]=QuantizeLogValue(sample.q_nb.x,16384.0f);
-      record.q_measured_q14[2]=QuantizeLogValue(sample.q_nb.y,16384.0f);
-      record.q_measured_q14[3]=QuantizeLogValue(sample.q_nb.z,16384.0f);
-      ServoControl_GetApplied(pulse,0,0);
-      for(i=0U;i<4U;i++) record.applied_pulse_us[i]=pulse[i];
-      FlightLog_Append(&record); v2_log_tick=now;
-    }
-    if ((uint32_t)(now-v2_finish_tick)>=500U) FlightLog_Freeze(2U);
     return;
   }
   if (flight_v2_state==FLIGHT_STATE_BOOT_INIT||
@@ -832,24 +924,12 @@ static void V2FlightTask(uint32_t now)
   }
   if (flight_v2_state==FLIGHT_STATE_WAIT_LAUNCH)
   {
-    if ((uint32_t)(now-v2_log_tick)>=5U)
+    if ((uint32_t)(now-v2_log_tick)>=FLIGHT_LOG_PERIOD_MS)
     {
       IMU_Sample log_sample;
       if (IMU_CopyLatest(&log_sample) && log_sample.sequence!=v2_last_log_sequence)
       {
-        FlightLogRecord record;
-        uint16_t pulse[4]; uint8_t i;
-        memset(&record,0,sizeof(record));
-        record.time_us=log_sample.time_us;
-        record.imu_sequence_low=(uint16_t)log_sample.sequence;
-        record.state_flags=(uint16_t)flight_v2_state;
-        record.q_measured_q14[0]=QuantizeLogValue(log_sample.q_nb.w,16384.0f);
-        record.q_measured_q14[1]=QuantizeLogValue(log_sample.q_nb.x,16384.0f);
-        record.q_measured_q14[2]=QuantizeLogValue(log_sample.q_nb.y,16384.0f);
-        record.q_measured_q14[3]=QuantizeLogValue(log_sample.q_nb.z,16384.0f);
-        ServoControl_GetApplied(pulse,0,0);
-        for(i=0U;i<4U;i++) record.applied_pulse_us[i]=pulse[i];
-        FlightLog_Append(&record);
+        V2AppendLogSample(&log_sample,(uint8_t)flight_v2_state,0U);
         v2_last_log_sequence=log_sample.sequence;
       }
       v2_log_tick=now;
@@ -873,6 +953,7 @@ static void V2FlightTask(uint32_t now)
                (uint32_t)(sample.sequence-v2_candidate_sequence)>=FLIGHT_LAUNCH_MIN_SEQUENCE_DELTA)
       {
         v2_candidate=0U; v2_launch_tick=now; flight_v2_state=FLIGHT_STATE_LAUNCH_GUARD;
+        v2_launch_time_us=sample.time_us;
         FlightLog_Trigger();
         IMU_SetFlightMode(1U); FlightControl_Reset(&control_state);
         bit_open_control.last_sequence=0xFFFFFFFFUL;
@@ -890,25 +971,6 @@ static void V2FlightTask(uint32_t now)
   }
   if (flight_v2_state==FLIGHT_STATE_LAUNCH_GUARD)
   {
-    if ((uint32_t)(now-v2_log_tick)>=5U && IMU_CopyLatest(&sample) &&
-        sample.sequence!=v2_last_log_sequence)
-    {
-      FlightLogRecord record;
-      memset(&record,0,sizeof(record)); record.time_us=sample.time_us;
-      record.imu_sequence_low=(uint16_t)sample.sequence;
-      record.state_flags=(uint16_t)FLIGHT_STATE_LAUNCH_GUARD;
-      record.q_measured_q14[0]=QuantizeLogValue(sample.q_nb.w,16384.0f);
-      record.q_measured_q14[1]=QuantizeLogValue(sample.q_nb.x,16384.0f);
-      record.q_measured_q14[2]=QuantizeLogValue(sample.q_nb.y,16384.0f);
-      record.q_measured_q14[3]=QuantizeLogValue(sample.q_nb.z,16384.0f);
-      record.gyro_dps_x10[0]=QuantizeLogValue(sample.gyro_rps.x,572.9578f);
-      record.gyro_dps_x10[1]=QuantizeLogValue(sample.gyro_rps.y,572.9578f);
-      record.gyro_dps_x10[2]=QuantizeLogValue(sample.gyro_rps.z,572.9578f);
-      record.accel_mg[0]=QuantizeLogValue(sample.accel_mps2.x,101.9716f);
-      record.accel_mg[1]=QuantizeLogValue(sample.accel_mps2.y,101.9716f);
-      record.accel_mg[2]=QuantizeLogValue(sample.accel_mps2.z,101.9716f);
-      FlightLog_Append(&record); v2_last_log_sequence=sample.sequence; v2_log_tick=now;
-    }
     if ((uint32_t)(now-v2_launch_tick)>=80U)
     {
       uint16_t pulse[4];
@@ -933,6 +995,8 @@ static void V2FlightTask(uint32_t now)
       return;
     }
     v2_last_sample_tick=now;
+    if(!(sample.flags&IMU_FLAG_VALID))
+    { V2EnterFault(FLIGHT_ERROR_IMU_STALE); return; }
     if(sample.flags&IMU_FLAG_GYRO_CLIPPED)
     { V2EnterFault(FLIGHT_ERROR_IMU_CLIPPED); return; }
     v2_last_imu_sequence=sample.sequence;
@@ -948,6 +1012,8 @@ static void V2FlightTask(uint32_t now)
       { V2FinishFlight(now); return; }
       if(!ServoControl_Publish(bit_fin))
       { V2EnterFault(FLIGHT_ERROR_ALLOCATOR); return; }
+      memcpy(v2_previous_fin,bit_fin,sizeof(v2_previous_fin));
+      v2_control_valid=1U;
       return;
     }
     /* Legacy reference/control/allocator path is retained for comparison only;
@@ -1023,34 +1089,6 @@ static void V2FlightTask(uint32_t now)
     }
     v2_last_request=req;
     {
-      FlightLogRecord record;
-      uint8_t i;
-      memset(&record,0,sizeof(record)); record.time_us=sample.time_us;
-      record.imu_sequence_low=(uint16_t)sample.sequence;
-      record.control_dt_us=(uint16_t)(elapsed*1000U);
-      record.state_flags=(uint16_t)flight_v2_state | (sample.flags&IMU_FLAG_VALID?1U<<3:0U) |
-                         (v2_allocation_flags?1U<<7:0U);
-      { float qv[4]={sample.q_nb.w,sample.q_nb.x,sample.q_nb.y,sample.q_nb.z};
-        float rv[4]={ref.q_nb.w,ref.q_nb.x,ref.q_nb.y,ref.q_nb.z};
-        for(i=0U;i<4U;i++) { record.q_measured_q14[i]=QuantizeLogValue(qv[i],16384.0f);
-          record.q_reference_q14[i]=QuantizeLogValue(rv[i],16384.0f); } }
-      for(i=0U;i<3U;i++)
-      {
-        float g=(i==0U)?sample.gyro_rps.x:(i==1U?sample.gyro_rps.y:sample.gyro_rps.z);
-        float a=(i==0U)?sample.accel_mps2.x:(i==1U?sample.accel_mps2.y:sample.accel_mps2.z);
-        float w=(i==0U)?req.omega_sp_rps.x:(i==1U?req.omega_sp_rps.y:req.omega_sp_rps.z);
-        float n=(i==0U)?req.accel_request.x:(i==1U?req.accel_request.y:req.accel_request.z);
-        record.gyro_dps_x10[i]=QuantizeLogValue(g,572.9578f);
-        record.accel_mg[i]=QuantizeLogValue(a,101.9716f);
-        record.omega_sp_dps_x10[i]=QuantizeLogValue(w,572.9578f);
-        record.nu_request_x10[i]=QuantizeLogValue(n,10.0f);
-      }
-      for(i=0U;i<4U;i++) record.applied_pulse_us[i]=pulses[i];
-      record.nu_applied_model_x10[0]=QuantizeLogValue(v2_feedback.accel_applied_model.x,10.0f);
-      record.nu_applied_model_x10[1]=QuantizeLogValue(v2_feedback.accel_applied_model.y,10.0f);
-      record.nu_applied_model_x10[2]=QuantizeLogValue(v2_feedback.accel_applied_model.z,10.0f);
-      FlightLog_Append(&record);
-    }
     if ((uint32_t)(now-v2_launch_tick)>=4000U)
     { V2FinishFlight(now); }
 #endif

@@ -7,12 +7,23 @@ import re
 from dataclasses import dataclass
 
 HEADER = (
-    "i,t_ms,F,R10,P10,Y10,Rref10,Pref10,Yref10,p1_us,p2_us,p3_us,p4_us,"
-    "gx10,gy10,gz10,ux10,uy10,uz10,mx10,my10,mz10"
+    "i,t_ms,time_us,imu_seq,dt_us,F_flags,error,"
+    "roll10,vertical10,horizontal10,rollref10,verticalref10,horizontalref10,"
+    "rollerr10,verticalerr10,horizontalerr10,rollout10,verticalout10,horizontalout10,"
+    "gx10,gy10,gz10,ax_mg,ay_mg,az_mg,fin1_10,fin2_10,fin3_10,fin4_10,"
+    "p1_us,p2_us,p3_us,p4_us,kp_roll100,kp_vertical100,kp_horizontal100,phase"
 ).split(",")
 STATES = {0: "BOOT_INIT", 1: "CALIBRATING", 2: "BENCH", 3: "WAIT_LAUNCH",
           4: "LAUNCH_GUARD", 5: "FLIGHT", 6: "FINISHED", 7: "FAULT"}
-SCALED = {name for name in HEADER if name.endswith("10")}
+SCALED = {
+    "roll10", "vertical10", "horizontal10",
+    "rollref10", "verticalref10", "horizontalref10",
+    "rollerr10", "verticalerr10", "horizontalerr10",
+    "rollout10", "verticalout10", "horizontalout10",
+    "gx10", "gy10", "gz10",
+    "fin1_10", "fin2_10", "fin3_10", "fin4_10",
+}
+KP_SCALED = {"kp_roll100", "kp_vertical100", "kp_horizontal100"}
 
 
 @dataclass(frozen=True)
@@ -22,7 +33,16 @@ class FlightData:
     rows: list[dict[str, int]]
 
     def value(self, row: dict[str, int], field: str) -> float:
-        return row[field] / 10 if field in SCALED else row[field]
+        if field in SCALED:
+            return row[field] / 10
+        if field in KP_SCALED:
+            return row[field] / 100
+        return row[field]
+
+    @staticmethod
+    def state(row: dict[str, int]) -> int:
+        """Return the low three state bits from the packed F_flags field."""
+        return row["F_flags"] & 0x07
 
 
 def parse_csv(text: str) -> FlightData:
@@ -48,7 +68,9 @@ def parse_csv(text: str) -> FlightData:
             row = {key: int(value) for key, value in zip(HEADER, values)}
         except ValueError as exc:
             raise ValueError(f"第 {index + 1} 条记录含非整数") from exc
-        if row["i"] != index or row["F"] not in STATES:
+        if row["i"] != index or row["F_flags"] < 0 or row["F_flags"] > 255:
+            raise ValueError(f"第 {index + 1} 条记录序号或状态标志错误")
+        if (row["F_flags"] & 0x07) not in STATES:
             raise ValueError(f"第 {index + 1} 条记录序号或状态码错误")
         rows.append(row)
     return FlightData(text, int(begin.group(2)), rows)
@@ -59,6 +81,6 @@ def normalized_csv(data: FlightData) -> str:
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(["time_s", "state", *HEADER])
     for row in data.rows:
-        writer.writerow([f'{row["t_ms"] / 1000:.3f}', STATES[row["F"]],
+        writer.writerow([f'{row["t_ms"] / 1000:.3f}', STATES[data.state(row)],
                          *(data.value(row, key) for key in HEADER)])
     return out.getvalue()

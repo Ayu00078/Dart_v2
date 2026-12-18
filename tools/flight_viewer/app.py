@@ -19,16 +19,27 @@ from serial_capture import capture
 
 SAVE_ROOT = Path.home() / "Documents" / "Dart Flight Logs"
 GROUPS = [
-    ("姿态角 (°)", ["R10", "P10", "Y10", "Rref10", "Pref10", "Yref10"]),
-    ("角速度 (°/s)", ["gx10", "gy10", "gz10"]),
+    ("姿态反馈/目标 (°)", [
+        "roll10", "vertical10", "horizontal10",
+        "rollref10", "verticalref10", "horizontalref10",
+    ]),
+    ("控制误差/输出 (°)", [
+        "rollerr10", "verticalerr10", "horizontalerr10",
+        "rollout10", "verticalout10", "horizontalout10",
+    ]),
+    ("陀螺仪 (°/s)", ["gx10", "gy10", "gz10"]),
+    ("加速度 (mg)", ["ax_mg", "ay_mg", "az_mg"]),
+    ("舵角 (°)", ["fin1_10", "fin2_10", "fin3_10", "fin4_10"]),
     ("PWM 脉宽 (µs)", ["p1_us", "p2_us", "p3_us", "p4_us"]),
-    ("角加速度请求/模型 (rad/s²)", ["ux10", "uy10", "uz10", "mx10", "my10", "mz10"]),
+    ("模糊 PID Kp", ["kp_roll100", "kp_vertical100", "kp_horizontal100"]),
 ]
-FIELD_UNITS = {field: "°" for field in GROUPS[0][1]}
-FIELD_UNITS.update({field: "°/s" for field in GROUPS[1][1]})
-FIELD_UNITS.update({field: "µs" for field in GROUPS[2][1]})
-FIELD_UNITS.update({field: "rad/s²" for field in GROUPS[3][1]})
-FIELD_UNITS.update({"F": "状态码", "i": "序号", "t_ms": "ms"})
+FIELD_UNITS = {field: "°" for field in GROUPS[0][1] + GROUPS[1][1] + GROUPS[4][1]}
+FIELD_UNITS.update({field: "°/s" for field in ("gx10", "gy10", "gz10")})
+FIELD_UNITS.update({field: "mg" for field in GROUPS[3][1]})
+FIELD_UNITS.update({field: "µs" for field in GROUPS[5][1]})
+FIELD_UNITS.update({"F_flags": "标志", "error": "错误码", "phase": "阶段",
+                    "i": "序号", "t_ms": "ms", "time_us": "µs",
+                    "imu_seq": "序号", "dt_us": "µs"})
 
 
 def save_flight(data: FlightData, clips: int, port: str) -> Path:
@@ -45,7 +56,7 @@ def save_flight(data: FlightData, clips: int, port: str) -> Path:
     meta = {"captured_at": datetime.now().astimezone().isoformat(), "port": port,
             "count": len(data.rows), "clips": clips,
             "launch_guard_first_time_us": data.launch_guard_first_time_us,
-            "format": "USART2 CSV v2"}
+            "format": "USART2 CSV v2 (37 columns)"}
     (folder / "metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return folder
 

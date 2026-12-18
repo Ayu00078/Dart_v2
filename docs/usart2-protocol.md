@@ -41,7 +41,7 @@ ms:<u32> F:<u> I:<u> e:<u> R:<i> P:<i> Y:<i> Xdeg:<signed-decimal-1> Ydeg:<signe
 | --- | --- |
 | `1` | `DEBUG OFF` 或 `DEBUG ON`，切换周期调试输出；上电默认 ON |
 | `status` | `state:<F> error:<v2-error> config:CALIBRATED` 或 `config:CONFIG_UNCALIBRATED`；配置有效仅是软件数值门控，不等于实机标定 |
-| `5` | `ok`/`error`；满足配置、IMU 与旧日志门控时进入 WAIT_LAUNCH；当前还有约 3 秒自动布防尝试。`arm` 在当前解析器中存在已知缺陷：替换首字符后未更新长度，因此会返回 `error`，不要把它当作可用别名 |
+| `5` | `ok`/`error`；满足配置、IMU 与 RAM 日志门控时进入 WAIT_LAUNCH；当前还有约 3 秒自动布防尝试。`arm` 在当前解析器中存在已知缺陷：替换首字符后未更新长度，因此会返回 `error`，不要把它当作可用别名 |
 | `disarm` | `ok`/`error`；布防前取消该次上电自动尝试，等待发射时回 BENCH；FLIGHT 时进 FINISHED 并停止四路 PWM（仍供电）；其他状态不因该命令停止 PWM |
 | `battery` | 非 FLIGHT/LAUNCH_GUARD 时异步 `Battery:<整数>.<两位小数>V` 或 `Battery ADC error`；禁止期间回复 `error` |
 | `1 <us>` 至 `4 <us>` | BENCH 单通道舵机脉宽命令；当前共用范围 1420～1820 μs，成功 `ok`，否则 `error`；`1` 与 `1 <us>` 必须精确区分，未经机械确认不得动作 |
@@ -56,20 +56,30 @@ ms:<u32> F:<u> I:<u> e:<u> R:<i> P:<i> Y:<i> Xdeg:<signed-decimal-1> Ydeg:<signe
 
 ## `0` 文本日志流
 
-发射后等待日志冻结（常规路径约发射后 4.5 秒），用 `log info` 检查 `frozen:1`。流格式：
+发射后等待日志冻结（常规路径约发射后 4.5 秒），用 `log info` 检查 `frozen:1`。当前移植控制器以 25 ms 记录一次，64 字节/条；224 条主记录（最多约 5.6 秒）和 32 条独立触发前记录合计占用 16 KiB SRAM。触发时最多保留最近 32 条发射前样本，并把它们复制进主记录区，触发后剩余 192 条可覆盖约 4.8 秒，覆盖发射起算的 4 秒运行窗口（包含约 80 ms 发射保护）及 500 ms 尾段。字段依次为状态/错误/控制阶段、三轴当前控制反馈与参考、内环误差及控制输出、陀螺仪/加速度、四片限幅舵角、四路已提交 PWM、各轴模糊 PID 当前 Kp。流格式：
 
 ```text
 CSV_BEGIN,<count>,<launch_guard_first_time_us>
-i,t_ms,F,R10,P10,Y10,Rref10,Pref10,Yref10,p1_us,p2_us,p3_us,p4_us,gx10,gy10,gz10,ux10,uy10,uz10,mx10,my10,mz10
+i,t_ms,time_us,imu_seq,dt_us,F_flags,error,roll10,vertical10,horizontal10,rollref10,verticalref10,horizontalref10,rollerr10,verticalerr10,horizontalerr10,rollout10,verticalout10,horizontalout10,gx10,gy10,gz10,ax_mg,ay_mg,az_mg,fin1_10,fin2_10,fin3_10,fin4_10,p1_us,p2_us,p3_us,p4_us,kp_roll100,kp_vertical100,kp_horizontal100,phase
 <count 条数据记录>
 CSV_END,<count>
 ```
 
-每行以 CRLF 结尾；`i` 从 0 开始；`t_ms` 以首条 LAUNCH_GUARD 记录为零点，预触发记录可为负；`F` 同前述状态码。`R/P/Y`、`Rref/Pref/Yref`、`gx/gy/gz` 是相应角度和角速度的 ×10 整数（角度除以 10 得 °；角速度除以 10 得 °/s）；非飞行段参考角为 0。`p1_us`～`p4_us` 是 PWM 软件已提交脉宽，不是舵机位置反馈；正常超时或 FLIGHT 中 `disarm` 后 FINISHED 尾段为 0，表示四路 PWM 已停止，不表示舵机断电或实际机械卸力。进入 FINISHED 前同一时刻的 FLIGHT 记录仍可能含最后一帧脉宽。`ux/uy/uz` 与 `mx/my/mz` 是请求/模型已应用角加速度 ×10（除以 10 得 rad/s²），并非实际测量的气动力。必须检查首尾 count 相同且实际收到 count 行；CSV 无整包 CRC，异常可见 `ERR CSV_RECORD`。RAM 日志在复位或断电时丢失。
+每行以 CRLF 结尾；`i` 从 0 开始；`t_ms` 以首条 LAUNCH_GUARD 记录为零点，预触发记录可为负；`F_flags` 低 3 位为状态码，其余位依次标记 IMU valid、陀螺仪削顶、加速度削顶、采样间隙和已校准；`error` 为飞行错误码；`phase` 为移植控制器阶段。姿态目标/反馈和舵角为 ×10 整数；内环误差与控制输出为控制器内部量的 ×10 整数；角速度 ×10 得 °/s，加速度为 mg，舵角 ×10 得 °，PWM 为 μs，`kp_*100` 除以 100 得当前 Kp。PWM 是软件已提交脉宽，不是舵机位置反馈；实际 PID 参数表仍需在源码读取，日志记录每样本实际调度出的 Kp。必须检查首尾 count 相同且实际收到 count 行；CSV 无整包 CRC，异常可见 `ERR CSV_RECORD`。RAM 日志在复位或断电时丢失。
+
+### 飞行期间的异常与日志
+
+- F4/F5 期间 IMU 超时、陀螺仪削顶、控制计算失败或 PWM 发布被拒绝时，跳过当次控制更新，保持上一组成功发布的有界舵角；不因此进入 F7、停止 PWM 或冻结日志。恢复有效采样/计算后重新发布命令。初始化、校准和发射前的故障门控保留。
+- IMU 已校准且处于飞行模式时，运行期错误会重试采样，不重新执行静止校准。首个跨越长缺测区间的样本只重建时间基准，后续有效样本恢复更新，不补做缺测积分；驱动自身错误在有效更新后清除。
+- 结束时钟独立于控制成功与否：发射起算约 4 秒（包含发射保护）转 F6 并请求停止 PWM；人工 disarm 可提前结束。F6 再记录约 500 ms。PWM 停止失败也保留此日志尾段，错误码置为 5。
+- error 在飞行期间保留最近一次非零异常，直到下一次成功布防初始化，不因下一条有效数据自动归零。它是异常历史提示；F4/F5 中非零 error 不等于控制程序已停止。
+- 发射后的日志时间戳按发射时 IMU 时间加主循环经过时间生成，缺测期间仍前进。没有可用或新的正常 IMU 样本时，沿用可读缓存（无缓存则数值置零），清除 F_flags 的 IMU valid 位、设置采样间隙位、令 dt_us=0；此类行不代表新的传感器测量。飞行中舵角保留最后有效命令，失败/缺测行的控制输出记零。
+- 滚转角直接使用 QEKF 的连续角度输出，不再重复执行弧度转度。内环误差和控制输出字段除以 10 后仍为控制器内部量，不能统一当作姿态角。
+- 日志记录周期和 16 KiB 数组预算不变；记录满、正常尾段结束或断电/复位仍会停止记录。CPU 停机、HardFault 或断电不属于可由主循环恢复的采样错误。
 
 ## DLG2 二进制日志
 
-推荐现成主机脚本 `python tools/flight_log.py --port COM5 --out flight-log`（先安装 `pyserial`，并独占串口）。`log begin` 返回的总字节数为 64 × 记录数。每次 `log read` 返回**无文本前缀**的 `20 字节头 + N 字节载荷 + 4 字节 CRC32`：头按小端顺序为 magic `DLG2`(4)、version=1(u8)、kind=1(u8)、header_len=20(u16)、session(u32)、offset(u32)、payload_len(u16)、reserved=0(u16)；末尾 CRC32 覆盖头和载荷。整包 CRC32 来自 `log begin`，对拼接后的全部记录字节校验。完整记录格式和 CSV 转换见 [主机脚本](../tools/flight_log.py) 与 [记录声明](../Core/Inc/flight_log.h)；当前二进制流只包含 64 字节记录，没有完整配置头/事件区。
+推荐现成主机脚本 `python tools/flight_log.py --port COM5 --out flight-log`（先安装 `pyserial`，并独占串口）。`log begin` 返回的总字节数为 64 × 记录数。每次 `log read` 返回**无文本前缀**的 `20 字节头 + N 字节载荷 + 4 字节 CRC32`：头按小端顺序为 magic `DLG2`(4)、version=2(u8)、kind=1(u8)、header_len=20(u16)、session(u32)、offset(u32)、payload_len(u16)、reserved=0(u16)；末尾 CRC32 覆盖头和载荷。整包 CRC32 来自 `log begin`，对拼接后的全部记录字节校验。完整记录格式和 CSV 转换见 [主机脚本](../tools/flight_log.py) 与 [记录声明](../Core/Inc/flight_log.h)；当前二进制流只包含新的 64 字节移植控制器记录，没有完整配置头/事件区，版本 1 的旧记录布局不兼容。
 
 ## 自动化软件建议流程
 

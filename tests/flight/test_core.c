@@ -157,18 +157,22 @@ int main(void)
   {
     FlightLogRecord r,got; uint8_t bytes[64]; char csv[256]; uint16_t csv_length;
     FlightLog_Init();
-    for(i=0U;i<102U;i++)
-    { memset(&r,0,sizeof(r)); r.time_us=i; r.q_measured_q14[0]=16384;
+    for(i=0U;i<40U;i++)
+    { memset(&r,0,sizeof(r)); r.time_us=i; r.face_measured_deg_x10[0]=(int16_t)i;
       r.applied_pulse_us[0]=1620U; FlightLog_Append(&r); }
-    assert(FlightLog_Count()==100U); assert(FlightLog_Get(0U,&got)); assert(got.time_us==2U);
-    FlightLog_Trigger(); memset(&r,0,sizeof(r)); r.time_us=102U; FlightLog_Append(&r);
-    assert(FlightLog_Get(0U,&got)); assert(got.time_us==2U);
-    assert(got.q_measured_q14[0]==16384 && got.applied_pulse_us[0]==1620U);
+    assert(FlightLog_Count()==FLIGHT_LOG_PRETRIGGER); assert(FlightLog_Get(0U,&got)); assert(got.time_us==8U);
+    FlightLog_Trigger(); memset(&r,0,sizeof(r)); r.time_us=40U;
+    r.applied_pulse_us[0]=1620U; FlightLog_Append(&r);
+    assert(FlightLog_Get(0U,&got)); assert(got.time_us==8U);
+    assert(got.face_measured_deg_x10[0]==8 && got.applied_pulse_us[0]==1620U);
     assert(FlightLogCsv_FormatRow(&got,0U,100U,csv,sizeof(csv),&csv_length));
-    assert(csv_length>0U && strstr(csv,"0,0,0,0,0,0,0,0,0,1620,")==csv);
-    assert(FlightLog_Count()==101U); assert(FlightLog_Get(100U,&got)); assert(got.time_us==102U);
-    assert(FlightLog_SerializeRecord(100U,bytes));
-    assert(bytes[0]==102U&&bytes[1]==0U&&bytes[2]==0U&&bytes[3]==0U);
+    assert(csv_length>0U && strstr(csv,"0,0,8,0,0,0,0,8,")==csv);
+    assert(FlightLog_Count()==33U); assert(FlightLog_Get(32U,&got)); assert(got.time_us==40U);
+    assert(FlightLog_SerializeRecord(32U,bytes));
+    assert(bytes[0]==40U&&bytes[1]==0U&&bytes[2]==0U&&bytes[3]==0U);
+    assert(bytes[52]==(uint8_t)(1620U&0xFFU)&&bytes[53]==(uint8_t)(1620U>>8));
+    FlightLog_SetLastError((uint8_t)FLIGHT_ERROR_ALLOCATOR);
+    assert(FlightLog_Get(32U,&got)&&got.error_code==(uint8_t)FLIGHT_ERROR_ALLOCATOR);
   }
   return 0;
 }
