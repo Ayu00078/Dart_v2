@@ -1,14 +1,15 @@
-"""Windows desktop viewer for frozen USART2 flight logs."""
+"""PySide6 飞行日志查看器：后台读取冻结日志，保存原始/归一化 CSV 并绘图。"""
 from __future__ import annotations
 
 import json
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
 import pyqtgraph as pg
 import pyqtgraph.exporters
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                                QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget)
@@ -17,51 +18,66 @@ from serial.tools import list_ports
 from flight_data import HEADER, FlightData, STATES, normalized_csv, parse_csv
 from serial_capture import capture
 
+# 默认保存到用户文档目录；每次采集使用独立时间戳文件夹，避免覆盖历史结果。
 SAVE_ROOT = Path.home() / "Documents" / "Dart Flight Logs"
+
+# 每组按显示顺序列出「CSV 字段 → 图例」。10、100 是存储倍率，
+# FlightData.value 已换算数值，这里只负责显示名称和单位。
+SERVO_POSITIONS = {"LU": "左上 LU", "RU": "右上 RU", "LD": "左下 LD", "RD": "右下 RD"}
 GROUPS = [
-    ("姿态反馈/目标 (°)", [
-        "roll10", "vertical10", "horizontal10",
-        "rollref10", "verticalref10", "horizontalref10",
-    ]),
-    ("控制误差/输出 (°)", [
-        "rollerr10", "verticalerr10", "horizontalerr10",
-        "rollout10", "verticalout10", "horizontalout10",
-    ]),
-    ("陀螺仪 (°/s)", ["gx10", "gy10", "gz10"]),
-    ("加速度 (mg)", ["ax_mg", "ay_mg", "az_mg"]),
-    ("舵角 (°)", ["fin1_10", "fin2_10", "fin3_10", "fin4_10"]),
-    ("PWM 脉宽 (µs)", ["p1_us", "p2_us", "p3_us", "p4_us"]),
-    ("模糊 PID Kp", ["kp_roll100", "kp_vertical100", "kp_horizontal100"]),
+    ("姿态反馈/目标", "°", {
+        "roll10": "roll", "vertical10": "pitch", "horizontal10": "yaw",
+        "rollref10": "roll 目标", "verticalref10": "pitch 目标", "horizontalref10": "yaw 目标",
+    }),
+    ("控制误差/输出", "°", {
+        "rollerr10": "roll 误差", "verticalerr10": "pitch 误差", "horizontalerr10": "yaw 误差",
+        "rollout10": "roll 输出", "verticalout10": "pitch 输出", "horizontalout10": "yaw 输出",
+    }),
+    ("陀螺仪", "°/s", {"gx10": "gx", "gy10": "gy", "gz10": "gz"}),
+    ("加速度", "mg", {"ax_mg": "ax", "ay_mg": "ay", "az_mg": "az"}),
+    ("舵角", "°", {f"fin_{pos}_10": label for pos, label in SERVO_POSITIONS.items()}),
+    ("PWM 脉宽", "µs", {f"p_{pos}_us": label for pos, label in SERVO_POSITIONS.items()}),
+    ("模糊 PID Kp", "", {
+        "kp_roll100": "roll Kp", "kp_vertical100": "pitch Kp", "kp_horizontal100": "yaw Kp",
+    }),
 ]
-FIELD_UNITS = {field: "°" for field in GROUPS[0][1] + GROUPS[1][1] + GROUPS[4][1]}
-FIELD_UNITS.update({field: "°/s" for field in ("gx10", "gy10", "gz10")})
-FIELD_UNITS.update({field: "mg" for field in GROUPS[3][1]})
-FIELD_UNITS.update({field: "µs" for field in GROUPS[5][1]})
-FIELD_UNITS.update({"F_flags": "标志", "error": "错误码", "phase": "阶段",
-                    "i": "序号", "t_ms": "ms", "time_us": "µs",
-                    "imu_seq": "序号", "dt_us": "µs"})
+
+# 单独选字段时没有页签标题，需区分同一位置的舵角和脉宽。
+FIELD_INFO = {
+    "i": ("记录序号", ""), "t_ms": ("相对时间", "ms"), "time_us": ("时间戳", "µs"),
+    "imu_seq": ("IMU 序号", ""), "dt_us": ("采样间隔", "µs"),
+    "F_flags": ("状态与标志", ""), "error": ("错误码", ""), "phase": ("控制阶段", ""),
+}
+for group, unit, labels in GROUPS:
+    for field, label in labels.items():
+        name = f"{label} {group}" if field.startswith(("fin_", "p_")) else label
+        FIELD_INFO[field] = (name, unit)
 
 
 def save_flight(data: FlightData, clips: int, port: str) -> Path:
+    """先写入临时目录，再原子改名为正式目录，避免留下半套采集文件。"""
     SAVE_ROOT.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    folder = SAVE_ROOT / stamp
-    serial = 2
-    while folder.exists():
-        folder = SAVE_ROOT / f"{stamp}_{serial}"
-        serial += 1
-    folder.mkdir()
-    (folder / "flight_raw.csv").write_bytes(data.raw_csv.encode("ascii"))
-    (folder / "flight_normalized.csv").write_text(normalized_csv(data), encoding="utf-8-sig")
     meta = {"captured_at": datetime.now().astimezone().isoformat(), "port": port,
             "count": len(data.rows), "clips": clips,
             "launch_guard_first_time_us": data.launch_guard_first_time_us,
             "format": "USART2 CSV v2 (37 columns)"}
-    (folder / "metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return folder
+    with tempfile.TemporaryDirectory(dir=SAVE_ROOT, prefix=".partial-") as tmp:
+        staging = Path(tmp) / "capture"
+        staging.mkdir()
+        (staging / "flight_raw.csv").write_bytes(data.raw_csv.encode("ascii"))
+        (staging / "flight_normalized.csv").write_text(normalized_csv(data), encoding="utf-8-sig")
+        (staging / "metadata.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        folder = SAVE_ROOT / stamp
+        serial = 2
+        while folder.exists():
+            folder = SAVE_ROOT / f"{stamp}_{serial}"
+            serial += 1
+        return staging.rename(folder)
 
 
 class CaptureThread(QThread):
+    """把阻塞串口读操作移出 GUI 线程，并用信号回报进度/成功/失败。"""
     progress = Signal(str)
     completed = Signal(object, int)
     failed = Signal(str)
@@ -79,6 +95,7 @@ class CaptureThread(QThread):
 
 
 class MainWindow(QMainWindow):
+    """负责串口选择、历史 CSV 打开、字段分组绘图和图像导出。"""
     def __init__(self):
         super().__init__()
         self.setWindowTitle("飞镖飞行数据查看器")
@@ -115,8 +132,10 @@ class MainWindow(QMainWindow):
         self.extra = QWidget()
         extra_layout = QFormLayout(self.extra)
         self.extra_field = QComboBox()
-        self.extra_field.addItems(HEADER)
-        self.extra_field.currentTextChanged.connect(self.draw_extra)
+        # 显示名可自由修改，实际查找数据始终使用原始字段名。
+        for field in HEADER:
+            self.extra_field.addItem(FIELD_INFO[field][0], field)
+        self.extra_field.currentIndexChanged.connect(self.draw_extra)
         extra_layout.addRow("字段", self.extra_field)
         self.extra_plot = pg.PlotWidget()
         self.extra_plot.setMinimumHeight(360)
@@ -153,6 +172,7 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def capture_done(self, data: FlightData, clips: int):
+        """采集结束后自动保存；失败时保留内存数据并允许另存原始 CSV。"""
         try:
             folder = save_flight(data, clips, self.worker.port)
         except Exception as exc:
@@ -160,7 +180,8 @@ class MainWindow(QMainWindow):
             path, _ = QFileDialog.getSaveFileName(self, "另存原始 CSV", str(Path.home() / "flight_raw.csv"), "CSV (*.csv)")
             if path:
                 try:
-                    Path(path).write_bytes(data.raw_csv.encode("ascii"))
+                    with Path(path).open("xb") as dest:
+                        dest.write(data.raw_csv.encode("ascii"))
                     self.status.setText(f"自动保存失败，原始 CSV 已另存：{path}")
                     return
                 except Exception as second:
@@ -190,36 +211,45 @@ class MainWindow(QMainWindow):
         self.summary.setText(f"{len(data.rows)} 条记录 · 历史文件 {path}")
 
     def show_data(self, data: FlightData):
+        """按姿态、控制、IMU、舵角和脉宽分组重建曲线页。"""
         self.data = data
         while self.tabs.count() > 1:
             self.tabs.removeTab(0)
         self.plots.clear()
         x = [row["t_ms"] / 1000 for row in data.rows]
-        for title, fields in GROUPS:
+        colors = ("#1565C0", "#C24D0C", "#008166", "#7B46AC")
+        for group, unit, labels in GROUPS:
+            title = f"{group} ({unit})" if unit else group
             plot = pg.PlotWidget()
             plot.setBackground("w")
             plot.showGrid(x=True, y=True, alpha=0.25)
             plot.setLabel("bottom", "相对发射保护时间", units="s")
             plot.setLabel("left", title)
-            plot.addLegend()
-            for index, field in enumerate(fields):
-                color = pg.intColor(index, hues=len(fields), values=1, maxValue=200)
+            # 三轴对照图按列配对：第一行实线，第二行同色虚线。
+            columns = 3 if len(labels) == 6 else len(labels)
+            plot.addLegend(colCount=columns, labelTextColor="#1F2937",
+                           brush=pg.mkBrush(255, 255, 255, 235), verticalSpacing=0)
+            for index, (field, label) in enumerate(labels.items()):
+                style = Qt.PenStyle.SolidLine if index < columns else Qt.PenStyle.DashLine
+                pen = pg.mkPen(colors[index % columns], width=2, style=style)
                 plot.plot(x, [data.value(row, field) for row in data.rows],
-                          pen=pg.mkPen(color, width=2), name=field)
+                          pen=pen, name=label)
             self.tabs.insertTab(self.tabs.count() - 1, plot, title)
             self.plots.append(plot)
         self.tabs.setCurrentIndex(0)
         self.draw_extra()
 
     def draw_extra(self):
+        """绘制用户从字段下拉框选择的单条曲线。"""
         self.extra_plot.clear()
         if self.data is None:
             return
-        field = self.extra_field.currentText()
+        field = self.extra_field.currentData()
+        label, unit = FIELD_INFO[field]
         self.extra_plot.setBackground("w")
         self.extra_plot.showGrid(x=True, y=True, alpha=0.25)
         self.extra_plot.setLabel("bottom", "相对发射保护时间", units="s")
-        self.extra_plot.setLabel("left", field, units=FIELD_UNITS.get(field, ""))
+        self.extra_plot.setLabel("left", label, units=unit)
         self.extra_plot.plot([row["t_ms"] / 1000 for row in self.data.rows],
                              [self.data.value(row, field) for row in self.data.rows],
                              pen=pg.mkPen("b", width=2))

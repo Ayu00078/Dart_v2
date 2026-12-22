@@ -1,76 +1,70 @@
 # 项目映射
 
-本文件描述“修改目标、配置源和运行对象”之间的必要关系。功能参数和用户操作的权威说明见 [../../README.md](../../README.md)。
+本文件用于把修改目标对应到配置源、构建目标和运行对象。功能现状与用户用法以[README](../../README.md)及[USART2 协议](../usart2-protocol.md)为准。
 
-## 目录与职责
+## 目录职责
 
-| 路径 | 职责 | 备注 |
+| 路径 | 职责 |
+| --- | --- |
+| `Core/Inc/`、`Core/Src/` | STM32 HAL/CubeMX 头文件、外设初始化、中断入口和 `main.c` |
+| `App/` | 应用分派、飞行状态机、命令解析和默认配置 |
+| `Service/` | USART2 控制台、日志记录/格式化/导出、遥测和电源按键服务 |
+| `Module/` | BMI088 驱动、IMU 任务、舵机、蜂鸣器、电池和 OpenMV 设备实现 |
+| `Algorithm/` | 姿态估计数学与开源控制器适配 |
+| `Algorithm/bit_open/` | 北理工移植源文件；Keil 工程仍列有 QEKF、矩阵和弹道解算等模块，列入编译不代表当前运行时调用 |
+| `tests/flight/` | 主机核心、运行时故障注入、舵机停止和移植控制测试 |
+| `tools/` | DLG2 导出及上位机日志查看器 |
+| `docs/context/` | 动态状态、操作、决策、风险与历史索引 |
+
+## 修改对象与配置关系
+
+| 对象 | 权威入口 | 修改时核对 |
 | --- | --- | --- |
-| `Core/Inc/` | 应用与生成模块头文件 | CubeMX 生成文件与手工模块并存 |
-| `Core/Src/` | 主程序、应用模块和外设初始化 | 自定义生成代码优先位于 `USER CODE` 区域 |
-| `Drivers/CMSIS/` | CMSIS 与 STM32 设备支持 | 第三方/厂商代码，不默认读取或修改 |
-| `Drivers/STM32F4xx_HAL_Driver/` | STM32F4 HAL 驱动 | 第三方/厂商代码，不默认读取或修改 |
-| `MDK-ARM/` | Keil 工程、启动文件和本地构建目录 | `MDK-ARM/Dart_v1/` 为被忽略的构建产物目录 |
-| `docs/context/` | AI 接续和专题上下文 | 按 [../../PROJECT_INDEX.md](../../PROJECT_INDEX.md) 条件读取 |
+| 时钟、引脚、ADC、SPI、TIM、UART | `Dart_v2.ioc` | 对应 `Core/Src` 初始化代码及 Keil 文件清单 |
+| Keil 编译配置和源文件 | `MDK-ARM/Dart_v2.uvprojx` | 所有分层源码、include path、目标名和输出名 |
+| 应用流程 | `App/dart_app.c`、`App/flight_runtime.c`、`Core/Src/main.c` | 状态门控、回调和任务顺序 |
+| 串口命令 | `App/flight_command.c`、`Service/console.c` | [USART2 协议](../usart2-protocol.md)与运行时联测 |
+| 舵机逻辑与位置槽位 | `Algorithm/flight_types.h`、`Module/servo_control.c`、`App/flight_config.c` | `Dart_v2.ioc`、`Core/Src/tim.c`、日志顺序和台架命令 |
+| RAM 日志和 CSV/DLG2 | `Service/flight_log*`、`Service/log_export.c` | `tools/flight_viewer/flight_data.py`、CLI 导出器和协议格式 |
+| IMU 与姿态 | `Module/imu_task.c`、`Module/bmi088.c`、`Algorithm/attitude.c` | SPI/EXTI 配置、样本标志和控制器输入 |
 
-## 配置与生成关系
+## 舵机物理映射
 
-| 配置或入口 | 影响对象 | 修改时的最小核对范围 |
+观察方向为从镖头朝镖尾看。位置枚举/日志槽位按兼容顺序固定为 RU=0、LU=1、LD=2、RD=3；硬件输出映射如下：
+
+| 位置 | 引脚 | 输出 |
 | --- | --- | --- |
-| `Dart_v1.ioc` | 时钟、引脚、ADC、SPI、定时器、UART 等 CubeMX 配置 | 对应 `Core/Src` 初始化文件及 Keil 工程文件 |
-| `MDK-ARM/Dart_v1.uvprojx` | 编译目标、源文件组、宏、包含路径和输出 | 新增/删除源文件及 HAL 模块时核对 |
-| `Core/Src/tim.c` 与 `Dart_v1.ioc` | TIM2/TIM3 舵机 PWM、TIM2 TRGO 与 TIM3 ITR1 同步 | 定时器同步和 50 Hz 波形修改时两处核对 |
-| `Core/Src/main.c` | 初始化顺序、主循环和使用者交互 | 相关外设句柄、回调和 README 行为说明 |
-| `.gitignore` | 构建产物、日志和用户态文件边界 | 新工具产生文件时核对是否应跟踪 |
+| LU 左上 | PA1 | TIM2_CH2 |
+| RU 右上 | PA0 | TIM2_CH1 |
+| LD 左下 | PA6 | TIM3_CH1 |
+| RD 右下 | PA7 | TIM3_CH2 |
 
-## 主要模块关系
+源文件可在命名数组中按枚举索引访问；不得为了视觉排序修改枚举值或 DLG2/CSV 既有槽位。新命令和 CSV 列使用位置名，旧 CSV 输入由主机映射为上述既有槽位。
+
+## 运行调用关系
 
 ```text
 main.c
-├─ adc.c                    电池采样外设
-├─ tim.c                    四路舵机与蜂鸣器 PWM；TIM2 同步 TIM3
-├─ servo_control.c          双缓冲、整帧 CCR 提交与已应用脉宽
-├─ usart.c
-│  ├─ USART2               用户控制与调试输出
-│  └─ USART6               OpenMV 通信
-├─ openmv_task.c            视觉握手与目标帧解析
-├─ spi.c -> bmi088.c        BMI088 总线与驱动
-├─ imu_task.c -> attitude.c 实际 dt、静止校准与姿态传播
-├─ flight_math.c            纯 C 四元数/向量数学
-├─ flight_reference.c       名义弹道姿态和参考整形（当前仅为流程框架）
-├─ flight_control.c         三轴姿态/角速度串级控制（当前算法不可用）
-├─ control_allocator.c      四变量有界加权最小二乘
-├─ flight_log.c             RAM 预触发、冻结和 64 字节记录序列化
-└─ flight_log_csv.c         冻结记录的姿态与四路 PWM 文本格式化
-
-主循环 `V2FlightTask` 串接状态机、参考、控制、分配、PWM 和日志；该链路是当前流程参考，不代表姿态控制可用。当前示例配置标记为已标定但参数未实测，可能通过软件布防门控。主机日志工具位于 `tools/flight_log.py`，串口文本导出由 `0` 命令触发。当前没有机头方向向量 `face_dir_nav`、QEKF、视觉目标闭环或实际速度方向估计。
+└─ DartApp_Init / DartApp_RunOnce
+   ├─ App: flight runtime + command dispatch
+   ├─ Service: console, telemetry, logging/export, power
+   ├─ Module: IMU, servo, buzzer, battery
+   └─ Algorithm: bit_open_control adapter -> Algorithm/bit_open dependencies
 ```
 
-## 版本与工具映射
+`OPENMV_ENABLE=0U`，因此不运行 OpenMV 握手/接收任务；USART6 外设初始化和驱动实现保留。默认 `FlightConfig_LoadExample` 的 `calibrated=0`，舵机启动和布防门控都拒绝示例参数。此软件条件不是实机标定。
 
-| 对象 | 当前已知值 | 证据范围 |
-| --- | --- | --- |
-| MCU | STM32F411RET6 | `Dart_v1.ioc` 与 Keil 目标配置 |
-| CubeMX | 6.17.0 | `Dart_v1.ioc` |
-| Keil 工程 | `MDK-ARM/Dart_v1.uvprojx` | 仓库文件 |
-| 编译器 | Arm Compiler 5；最近记录为 V5.06 update 6 | 已执行构建日志；未来构建需重新确认 |
-| 主分支 | `main` | 当前 Git 状态 |
-| 远程仓库 | `https://github.com/Ayu00078/Dart_v1.git` | 当前 Git `origin` 配置 |
+## 工具与运行对象
 
-## 部署与运行对象
+| 对象 | 当前证据 |
+| --- | --- |
+| MCU | STM32F411RET6，见 `Dart_v2.ioc` 和 Keil 目标配置 |
+| CubeMX 工程 | `Dart_v2.ioc` |
+| Keil 工程/目标 | `MDK-ARM/Dart_v2.uvprojx` / `Dart_v2` |
+| 编译器 | 工程采用 Arm Compiler 5；当前构建实际版本见最新[软件验证说明](../flight-control-test.md) |
+| 开源参考目录 | 同级 `opensource/北理工开源`；活动构建使用仓库内 `Algorithm/bit_open/` |
+| 设备 | STM32F411RET6 配套飞镖控制硬件；具体装配版本、探针与烧录流程待核实 |
 
-- 目标运行对象：STM32F411RET6 配套飞镖控制硬件。
-- 下载接口：README 记录为 ST-Link/SWD。
-- 具体 ST-Link 型号、烧录速度、复位模式和量产流程：待核实。
-- OpenMV 端代码或固件不在当前仓库中，其仓库和版本：待核实。
-- PCB 原理图、BOM 和机构模型未在当前根目录文档中定位到，其存放位置：待核实。
+## 验证边界
 
-## 核验记录
-
-- 2026-10-17：映射范围限于项目根目录、已有 README 和已确认工程入口；未遍历厂商驱动或构建产物。
-
-## 开源控制移植映射
-
-- `Core/Src/bit_open_control.c`：本机适配入口，负责 IMU 样本、QEKF 快照、阶段状态和舵面输出。
-- `Core/Src/bit_open/`：开源算法及兼容头；`wing.c` 保留完整 20,001 项平方根查表。
-- `Core/Inc/bit_open_control.h`：适配接口；`MDK-ARM/Dart_v1.uvprojx` 已列入新增源文件和 include path。
+Keil 编译验证源文件清单与目标兼容性；GCC 主机用例验证纯 C 和桩化运行时逻辑。两者均不证明 PA 引脚实际波形、物理方向、机械行程、气动舵效或姿态控制可用。当前状态以 [NOW.md](NOW.md) 和[风险清单](RISKS.md)为准。

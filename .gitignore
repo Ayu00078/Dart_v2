@@ -1,5 +1,6 @@
 # Keil MDK build output
 MDK-ARM/Dart_v1/
+MDK-ARM/Dart_v2/
 *.axf
 *.bin
 *.crf

@@ -1,67 +1,44 @@
-# 飞镖调试 v1 软件与台架验证说明
+# Dart_v2 软件验证说明
 
-本文记录当前 v1 结束状态下的串口操作与软件验证入口；命令、周期调试行和帧格式的权威定义见 [USART2 通信协议](usart2-protocol.md)。本文不表示本次已构建、烧录或完成硬件测试。`flight-control-v2-implementation-plan.md` 仅是历史设计参考，当前姿态控制不可用；硬件安全和待核实项见[风险清单](context/RISKS.md)。
+本文只记录当前重构工程的软件检查和验证边界。构建操作见[操作手册](context/RUNBOOK.md)，串口命令与数据格式见[USART2 协议](usart2-protocol.md)，硬件风险见[风险清单](context/RISKS.md)。
 
 ## 当前默认行为
 
-- USART2：115200、8N1、无流控，命令以 CRLF 结束。
-- BMI088 启动后进行连续静止校准；校准完成进入 BENCH。发射前 IMU 故障仍锁存；飞行中的异常采用保持最后有效舵角、采样恢复后继续更新的策略，详见[异常与日志](usart2-protocol.md#飞行期间的异常与日志)。自动布防延迟以 main.c 中的 FLIGHT_AUTO_ARM_DELAY_MS 为准。
-- 当前工作区的 `CONFIG_EXAMPLE` 不是实机标定值，但 `calibrated=1`；`status` 可能显示 `CALIBRATED`，这只表示软件校验通过，不能证明实际舵效和机构参数正确。当前还没有串口参数设置命令来写入完整标定配置。
-- 计时到 3 秒时只尝试自动布防一次，复用手动 `arm` 的配置、IMU 和日志门控；当前示例配置校验通过时可能进入 WAIT_LAUNCH。提前发送 `disarm` 可取消本次上电的自动尝试；`OPENMV_ENABLE=0U`，v2 飞行控制不依赖视觉任务。
-- PWM 示例配平为 1620 μs、50 Hz；四路共用 `SERVO_PWM_MAX_DEVIATION_US` 限制相对配平的最大偏移。当前宏为 200 μs，软件上下限为 1420–1820 μs。示例舵角范围由宏和每路脉宽换算系数推导，手动命令与飞行控制共用此界限。定时器同步代码已接入，实际帧相位、脉宽和提交延迟仍待示波器检查。
-- 控制器约每 5 ms 更新姿态请求；四路舵机目标只在新 20 ms PWM 帧到来时发布一次，避免帧内零速率预算的重复发布覆盖有效偏转。该时序可供后续重写控制器参考，不代表当前姿态控制稳定。
-- 正常飞行计时约 4 秒或飞行中 `disarm` 转 FINISHED 时停止四路 PWM 脉冲，不切断供电；日志继续记录约 500 ms 后冻结，FINISHED 记录的 `p1_us`～`p4_us` 为 0 表示不再输出 PWM。停止脉冲是否会让舵机卸力须硬件确认；4 秒只是试验超时，不是落地检测。
+- `FlightConfig_LoadExample` 设置 `calibrated=0`。配置校验不通过时不启动四路舵机 PWM，台架脉宽命令、手动布防和自动布防都被门控拒绝。
+- 用户已确认四路机械中位与转向，见 [D-007](context/DECISIONS.md#d-007)。软件边界为 1420–1820 μs，机械安全行程仍待核实。
+- 从镖头往镖尾看，LU=PA1/TIM2_CH2、RU=PA0/TIM2_CH1、LD=PA6/TIM3_CH1、RD=PA7/TIM3_CH2。位置枚举和 DLG2/CSV 槽位顺序为 RU、LU、LD、RD。
+- 控制器调用路径为 `App/flight_runtime.c` → `Algorithm/bit_open_control.c`。默认禁用 OpenMV 运行任务。
+- 正常结束、过载或截止会请求停止 PWM，并保留尾段日志；HAL 停止结果不证明引脚已经停波或机械卸力。
 
-## USART2 命令
+## 2026-12-22 主机检查
 
-| 命令 | 当前语义 |
+| 检查对象 | 结果与范围 |
 | --- | --- |
-| `1` | 切换主动调试信息；默认开启，关闭/开启分别回复 `DEBUG OFF`/`DEBUG ON`，与 `1 <us>` 不同 |
-| `status` | 返回 v2 状态、软件故障码和配置有效性 |
-| `5` | 可在自动计时结束前手动进入 WAIT_LAUNCH；完整配置、IMU、日志等条件不满足时失败；当前 `arm` 别名解析失败，见[协议](usart2-protocol.md) |
-| `disarm` | 布防前取消本次自动尝试；WAIT_LAUNCH 返回 BENCH 并冻结预触发日志；飞行中进入 FINISHED 并停止四路 PWM 脉冲 |
-| `0` | 冻结日志有发射记录时，逐行输出姿态与四路 PWM 的 CSV；飞行期间返回 `ERR LOG_NOT_FROZEN` |
-| `battery` | 查询电池电压；FLIGHT/LAUNCH_GUARD 期间拒绝，以免阻塞关键路径 |
-| `1 <us>`…`4 <us>` | BENCH 单通道台架测试；还需确认实际机构行程 |
-| `6 <us>`…`9 <us>` | 旧降落预设命令不再支持 |
-| `log info` | 查询日志记录数、冻结状态和量化裁剪计数 |
-| `log begin` | 对冻结记录建立读取会话并返回字节长度与整包 CRC32 |
-| `log read <offset> <length>` | 读取 1–128 字节 DLG2 帧；重复相同偏移可重试 |
-| `log cancel` | 结束二进制或文本导出会话；文本流返回 `CSV_CANCELLED` |
-| `log clear` | 仅 BENCH/FINISHED 且未导出时清除旧记录 |
+| `test_runtime_integration.py` | 5 项通过。模拟串口检查三轴正、零、负读数和单位；默认配置拒绝四个合法位置名的中位命令，未启动 PWM |
+| `test_runtime_recovery.py` | 4 项通过。包括遥测读取的三轴顺序、单位、符号与读数刷新 |
+| `test_core.c`、`test_servo_stop.c` | GCC C99 编译并运行通过。覆盖配置校验、日志与模拟 HAL 停止路径 |
 
-TX 目前仍是单异步缓冲区，忙时响应可能丢失。主机应一次发一条命令；块响应超时后重试原 offset。日志二进制载荷是显式小端序列化的 64 字节记录流，尚未包含完整配置头和事件区。
+上述测试使用模拟数据和外设，未验证实际飞行控制器或混控输出。本次未进行 Keil 全量构建、烧录或板级测试。
 
-## 串口文本导出
+## 2026-12-21 历史软件检查
 
-在发射后等待至少 4.5 秒，可先发送 `1\r\n` 并等到 `DEBUG OFF`，再发送 `log info\r\n`，确认 `frozen:1`，最后发送字节 `0\r\n`（十六进制 `30 0D 0A`）。`1` 是切换开关，若收到 `DEBUG ON` 应再发送一次并等待 `DEBUG OFF`；无回复时不可盲目重发。串口工具启用“接收保存到文件”，从 `CSV_BEGIN` 保存到 `CSV_END`；核对首尾记录数后，删除这两行再导入电子表格。断电或 `log clear` 会清除 RAM 日志；上次日志未清除时不能再次布防。
+| 检查 | 当前结果 |
+| --- | --- |
+| `python -B -m unittest discover -s tests/flight -p 'test_runtime_*.py' -v` | 10 项通过；包括启动/故障/恢复、控制适配、串口与日志集成 |
+| `python -B -m unittest discover -s tools/flight_viewer -p 'test_capture.py' -v` | 8 项通过；包括旧表头位置映射与原始 CSV 保留 |
+| `test_core.c` + 当前 Algorithm/App/Service 源码 | GCC C99 编译并运行通过 |
+| `test_servo_stop.c` + `Module/servo_control.c` | 使用 HAL 桩编译并运行通过，覆盖四路均停、部分通道停失败和停止后拒绝新发布 |
+| 位置端到端测试 | `LU 1631`、`RU 1642`、`LD 1653`、`RD 1664` 经生产命令解析和生产 PWM/CSV 代码后，由主机解析为 RU/LU/LD/RD = 1642/1631/1653/1664 |
+| Keil Arm Compiler 5 全量构建 | 当时的 `MDK-ARM/keil-v2-refactor.log` 记录 Dart_v2 Rebuild 使用 Arm Compiler 5.06 update 6，0 错误、0 警告。该日志早于当前改动 |
+| 烧录/板级测试 | 未执行；无本次硬件验证证据 |
 
-```text
-CSV_BEGIN,<记录数>,<发射保护首条时间戳_us>
-<37 列字段，见 USART2 协议中的权威定义>
-...
-CSV_END,<记录数>
-```
+旧日志的数字舵机列兼容关系由 `tools/flight_viewer/flight_data.py` 固定为 1=RU、2=LU、3=LD、4=RD；新固件导出使用位置名表头。新测试验证软件链路的槽位语义，物理 PA 引脚电气行为还须核对 `Dart_v2.ioc`、生成 TIM 配置并在板上测量。
 
-t_ms 相对发射保护首条记录，负数是发射前缓存。当前约每 25 ms 记录一次、每条 64 字节；字段单位、状态标志及缺测行以 [USART2 协议](usart2-protocol.md#0-文本日志流)为准。姿态与舵角不是实际航迹或舵机位置反馈。正常停止 PWM 后四路脉宽记零，停止失败保留可读命令并报告错误。必须核对 CSV 首尾记录数及实际行数；需要 CRC 校验时使用二进制导出。
+## 仍待核实
 
-## 主机日志导出
+- 当前工作区的 Keil 构建结果以及四路引脚的实际 PWM 波形。
+- 机械行程、角度换算斜率、舵机速度与延迟、供电能力及停止后的保持状态。
+- IMU 动态精度、控制时序及姿态控制实机可用性。
+- 当前板卡上的固件版本是否对应工作区源码。
 
-`tools/flight_log.py` 通过 pyserial 导出并检查 DLG2 帧 CRC、会话、偏移和整包 CRC，生成 `flight_log.bin`、带单位的 `flight_log.csv` 及 `flight_log_info.json`。示例：
-
-```powershell
-python tools/flight_log.py --port COM5 --out flight-log
-```
-
-该工具需要主机安装 `pyserial`。图表/CSV 中角度和控制量来自机载模型；不能据此推断真实航迹、攻角、位置或命中率。
-
-## 当前已执行的软件检查
-
-本次异常恢复回归入口：python -m unittest discover -s tests/flight -p "test_runtime_*.py" -v。测试提取实际 C 函数，以 GCC 和硬件桩验证滚转日志单位、异常保持/恢复、缺测持续日志、独立 4 秒结束和 500 ms 尾段、停止失败留存，以及 IMU 超时/削顶/SPI 异常恢复与发射前锁存。此检查不等于硬件时序或气动验证。
-
-2026-12-13 对当前修改执行 Keil/Arm Compiler 5 全量构建：0 错误、39 个警告；RW+ZI 合计 120,816 字节，128 KiB SRAM 尚余 10,256 字节。主机 C 核心与上述 3 项回归均通过。没有烧录或硬件运行验证；此结果不证明姿态控制稳定。
-
-- `tests/flight/test_core.c` 覆盖四元数单位/符号、示例配置校验及无效标记拒绝布防、参考更新、姿态反馈方向、四舵面分配边界、64 字节新日志序列化、触发前环形缓存、故障码回填和 CSV 行格式。
-- 主机核心以 GCC C99 编译运行；STM32 应用源以本机 GCC 做语法检查。它们不等于 Arm Compiler 5/Keil 全量构建，也不等于姿态控制算法可用。当前实飞日志已经证明不能用现有控制链继续实飞。
-
-硬件验证顺序和参数辨识方法仍以实施方案为设计要求；只有在单独获得硬件动作授权并落实机械安全后执行。当前未完成台架、示波器、供电、气动舵效或实飞验证。
+主机测试和编译成功都不能代替机构台架、示波器检查或实飞验收。当前控制器未有足够硬件证据支持实飞。

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Download and decode a frozen DLG2 flight record stream over USART2."""
+"""通过 USART2 分块读取冻结日志，校验 DLG2 帧并输出二进制与 CSV 文件。
+
+设备端日志在读取期间保持冻结；本工具只发送 log begin/read/cancel，不会清除日志。
+"""
 from __future__ import annotations
 
 import argparse
@@ -11,11 +14,14 @@ import time
 import zlib
 from pathlib import Path
 
+# DLG2 帧头：magic、版本、类型、头长度、会话号、绝对偏移、载荷长度、保留字段。
 FRAME = struct.Struct("<4sBBHIIHH")
+# 固件定长记录布局；字段顺序必须与 FlightLog_SerializeRecord 保持一致。
 RECORD = struct.Struct("<IBBBB12h3h3h4h4H3BB")
 
 
 def read_line(port, timeout_s: float = 5.0) -> bytes:
+    """等待一条以 LF 结束的串口回复；整体等待受单个 deadline 限制。"""
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         line = port.readline()
@@ -25,6 +31,7 @@ def read_line(port, timeout_s: float = 5.0) -> bytes:
 
 
 def parse_frame(frame: bytes, session: int, offset: int) -> bytes:
+    """验证头字段、载荷长度和覆盖头+载荷的 CRC32，再提取载荷。"""
     if len(frame) < FRAME.size + 4:
         raise ValueError("short DLG2 frame")
     magic, version, kind, header_len, got_session, got_offset, payload_len, reserved = FRAME.unpack_from(frame)
@@ -41,6 +48,7 @@ def parse_frame(frame: bytes, session: int, offset: int) -> bytes:
 
 
 def download(port, chunk_size: int, retries: int) -> tuple[bytes, dict[str, int]]:
+    """按绝对偏移下载日志；某块失败只重读该偏移，避免重复拼接数据。"""
     port.reset_input_buffer()
     port.write(b"log begin\r\n")
     response = read_line(port).decode("ascii", errors="strict").strip()
@@ -50,6 +58,7 @@ def download(port, chunk_size: int, retries: int) -> tuple[bytes, dict[str, int]
     session, total_bytes, package_crc = int(fields[2]), int(fields[3]), int(fields[4], 16)
     if total_bytes % RECORD.size:
         raise ValueError(f"record stream size {total_bytes} is not a multiple of {RECORD.size}")
+    # 先取得总长度与整包 CRC，再逐块验证；整包校验通过后才发送取消命令。
     result = bytearray()
     offset = 0
     while offset < total_bytes:
@@ -76,6 +85,7 @@ def download(port, chunk_size: int, retries: int) -> tuple[bytes, dict[str, int]
 
 
 def write_outputs(data: bytes, info: dict[str, int], out_dir: Path) -> None:
+    """保存原始记录流，并按固件字段顺序解包成便于分析的 CSV。"""
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "flight_log.bin").write_bytes(data)
     with (out_dir / "flight_log.csv").open("w", newline="", encoding="utf-8") as f:
@@ -88,11 +98,12 @@ def write_outputs(data: bytes, info: dict[str, int], out_dir: Path) -> None:
             "roll_output_x10", "face_vertical_output_x10", "face_horizontal_output_x10",
             "gyro_x_dps_x10", "gyro_y_dps_x10", "gyro_z_dps_x10",
             "accel_x_mg", "accel_y_mg", "accel_z_mg",
-            "fin_1_deg_x10", "fin_2_deg_x10", "fin_3_deg_x10", "fin_4_deg_x10",
-            "pulse_1_us", "pulse_2_us", "pulse_3_us", "pulse_4_us",
+            "fin_RU_deg_x10", "fin_LU_deg_x10", "fin_LD_deg_x10", "fin_RD_deg_x10",
+            "pulse_RU_us", "pulse_LU_us", "pulse_LD_us", "pulse_RD_us",
             "fuzzy_kp_roll_x100", "fuzzy_kp_vertical_x100", "fuzzy_kp_horizontal_x100", "control_phase",
         ])
         records = [RECORD.unpack_from(data, start) for start in range(0, len(data), RECORD.size)]
+        # t_ms 以第一条发射保护状态 F4 为零点；若缺少 F4 则退回首条记录。
         launch_times = [record[0] for record in records if (record[3] & 7) == 4]
         launch_time_us = launch_times[0] if launch_times else (records[0][0] if records else 0)
         for start in range(0, len(data), RECORD.size):
@@ -105,6 +116,7 @@ def write_outputs(data: bytes, info: dict[str, int], out_dir: Path) -> None:
 
 
 def main() -> int:
+    """解析命令行参数并完成串口下载和文件写入。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", required=True, help="USART2 serial port (115200 8N1)")
     parser.add_argument("--out", type=Path, default=Path("flight-log"))
