@@ -22,6 +22,12 @@
 extern float QEKF_F[36];
 extern float QEKF_P[36];
 
+/* 仅本文件使用的更新步骤；前置声明放在实现文件内，避免头文件把 static 函数
+ * 暴露给每个包含者并触发未使用告警。 */
+static void QEKF_F_Linearization_P_Fading(Quaternion_DataTypeDef *quaternion);
+static void QEKF_SetH(Quaternion_DataTypeDef *quaternion);
+static void QEKF_xhatUpdate(Quaternion_DataTypeDef *quaternion);
+
 static inline int qekf_isfinitef(float x)
 {
     return isfinite(x);
@@ -101,6 +107,7 @@ static void QEKF_ResetState(Quaternion_DataTypeDef *quaternion)
     quaternion->error_count = 0;
     quaternion->gain_scale = 1.0f;
     quaternion->chisquare_data[0] = 0.0f;
+    quaternion->reset_count++;
 }
 
 static inline float qekf_clampf(float x, float lo, float hi)
@@ -157,7 +164,7 @@ void QEKF_Update(Quaternion_DataTypeDef *quaternion, float gx, float gy, float g
     static float halfgxdt = 0.0f, halfgydt = 0.0f, halfgzdt = 0.0f;
     if (!quaternion->init_flag)
     {
-        if (!QEKF_Init(quaternion, 10, 0.01f, 10000, 1, 0.3f)) return;
+        if (!QEKF_Init(quaternion, 10, 0.01f, 1000, 1, 0.03f)) return;
     }
 
     /* F 为 6×6 行优先状态转移矩阵；星号标出本函数将写入的元素：
@@ -496,6 +503,7 @@ static void QEKF_F_Linearization_P_Fading(Quaternion_DataTypeDef *quaternion)
         quaternion->ekf.xhatminus_data[1] = 0.0f;
         quaternion->ekf.xhatminus_data[2] = 0.0f;
         quaternion->ekf.xhatminus_data[3] = 0.0f;
+        quaternion->reset_count++;
     }
     /* F 为 6×6 行优先状态转移矩阵；星号标出与陀螺偏置相关的元素：
      *  0     1     2     3     4*     5*
@@ -770,6 +778,7 @@ uint8_t QEKF_Init(Quaternion_DataTypeDef *quaternion, float process_noise1, floa
     quaternion->converge_flag = 0;
     quaternion->error_count = 0;
     quaternion->update_count = 0;
+    quaternion->reset_count = 0U;
     LimitMax(lambda, 1);
     quaternion->lambda = lambda;
     quaternion->accLPFcoef = lpf;

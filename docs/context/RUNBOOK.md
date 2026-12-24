@@ -30,6 +30,8 @@ python -B -m unittest discover -s tests/flight -p 'test_runtime_*.py' -v
 python -B -m unittest discover -s tools/flight_viewer -p 'test_capture.py' -v
 ```
 
+截至 2026-12-24 晚 QEKF 迁移后，`test_runtime_*.py` 为 **13 项**：原控制器/运行时/日志/恢复 11 项，加 `test_runtime_qekf.py`（编译真实 `Algorithm/attitude.c`/QEKF 与 `Module/imu_task.c`，含 `test_attitude_qekf.c` 8 组与 `test_imu_flightmode_qekf.c` 的 `prelaunch`/`gated` 两场景）。这些是主机测试，不烧录、不操作硬件；主工程 QEKF 尚无板级数据，风险见 [R-014](RISKS.md)。
+
 核心 C 测试：
 
 ```powershell

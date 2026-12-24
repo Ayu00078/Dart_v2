@@ -11,7 +11,7 @@
 | `Service/` | USART2 控制台、日志记录/格式化/导出、遥测和电源按键服务 |
 | `Module/` | BMI088 驱动、IMU 任务、舵机、蜂鸣器、电池和 OpenMV 设备实现 |
 | `Algorithm/` | 姿态估计数学与开源控制器适配 |
-| `Algorithm/bit_open/` | 北理工移植源文件；Keil 工程仍列有 QEKF、矩阵和弹道解算等模块，列入编译不代表当前运行时调用 |
+| `Algorithm/bit_open/` | 北理工移植源文件；QEKF（`alg_qekf.c`、`alg_kf.c`、`lib_filter.c`、`lib_math.c`、`lib_matrix.c`）是当前主工程姿态解算的活动依赖；弹道方向估计/反解仍列入编译但不作为当前控制路径反馈 |
 | `tests/flight/` | 主机核心、运行时故障注入、舵机停止和移植控制测试 |
 | `tools/` | DLG2 导出及上位机日志查看器 |
 | `docs/context/` | 动态状态、操作、决策、风险与历史索引 |
@@ -26,7 +26,7 @@
 | 串口命令 | `App/flight_command.c`、`Service/console.c` | [USART2 协议](../usart2-protocol.md)与运行时联测 |
 | 舵机逻辑与位置槽位 | `Algorithm/flight_types.h`、`Module/servo_control.c`、`App/flight_config.c` | `Dart_v2.ioc`、`Core/Src/tim.c`、日志顺序和台架命令 |
 | RAM 日志和 CSV/DLG2 | `Service/flight_log*`、`Service/log_export.c` | `tools/flight_viewer/flight_data.py`、CLI 导出器和协议格式 |
-| IMU 与姿态 | `Module/imu_task.c`、`Module/bmi088.c`、`Algorithm/attitude.c` | SPI/EXTI 配置、样本标志和控制器输入 |
+| IMU 与姿态 | `Module/imu_task.c`、`Module/bmi088.c`、`Algorithm/attitude.c`、`Algorithm/bit_open/alg_qekf.c`、`Algorithm/bit_open/lib_time.h` | SPI/EXTI 配置、样本标志、QEKF 默认参数/种子与 IIR 时间接口、`flight_mode` 发射阶段门控和控制器输入 |
 
 ## 舵机物理映射
 
@@ -55,7 +55,7 @@ main.c
 | CubeMX 工程 | `Dart_v2.ioc` |
 | Keil 工程/目标 | `MDK-ARM/Dart_v2.uvprojx` / `Dart_v2` |
 | 编译器 | 工程采用 Arm Compiler 5；当前构建实际版本见最新[软件验证说明](../flight-control-test.md) |
-| 开源参考目录 | 同级 `opensource/北理工开源`；活动构建使用仓库内 `Algorithm/bit_open/` |
+| 开源参考目录 | 同级 `opensource/北理工开源`；活动构建使用仓库内 `Algorithm/bit_open/`；主工程姿态 QEKF 自 2026-12-24 晚启用，参数/种子与 `dart_v2_test_HandleFlight_v3` 同源，发射阶段按 `flight_mode` 门控 |
 | 设备 | STM32F411RET6 配套飞镖控制硬件；具体装配版本、探针与烧录流程待核实 |
 
 ## 验证边界

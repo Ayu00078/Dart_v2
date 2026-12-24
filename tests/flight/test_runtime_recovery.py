@@ -209,7 +209,7 @@ class RuntimeRecovery(unittest.TestCase):
             cfile.write_text(source, encoding='utf-8')
             for name, content in (mocks or {}).items():
                 (pathlib.Path(tmp) / name).write_text(content, encoding='utf-8')
-            command = [gcc, '-std=c99', '-I' + tmp, '-Itests/flight/runtime_mock', '-ICore/Inc', '-IApp', '-IService', '-IModule', '-IAlgorithm', str(cfile),
+            command = [gcc, '-std=c99', '-I' + tmp, '-Itests/flight/runtime_mock', '-ICore/Inc', '-IApp', '-IService', '-IModule', '-IAlgorithm', '-IAlgorithm/bit_open', str(cfile),
                        *extra_sources, '-lm', '-o', str(exe)]
             built = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
             self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
@@ -306,7 +306,7 @@ static uint32_t tick;
 static uint8_t clip,spi_fail;
 static BMI088_RawVector accel;
 static uint8_t accel_fail;
-static uint32_t HAL_GetTick(void) { return tick; }
+uint32_t HAL_GetTick(void) { return tick; }
 static uint32_t HAL_RCC_GetHCLKFreq(void) { return 96000000U; }
 static uint32_t __get_PRIMASK(void) { return 0; }
 static void __disable_irq(void) { }
@@ -324,7 +324,8 @@ static void sample(uint32_t ms) {
 int main(void) {
   imu_status.state=IMU_STATE_RUNNING; flight_mode=1; accel_valid=1;
   latest_sample_valid=1; latest_sample.flags=IMU_FLAG_CALIBRATED|IMU_FLAG_VALID;
-  last_sample_cycles=96000U; attitude.q0=1.0f;
+  last_sample_cycles=96000U;
+  Attitude_Init(&attitude, (const float[3]){0.0f, 0.0f, 9.80665f});
   accel.x=-32768; accel_drdy_sequence++; IMU_Task(); assert(imu_status.accel_overload);
   IMU_Task(); assert(!imu_status.accel_overload);
   accel.x=24000; accel.y=-24000; accel_drdy_sequence++; IMU_Task();
@@ -349,8 +350,10 @@ int main(void) {
 '''
         names = ['MapToBody', 'IsClipped', 'IsCalibrationSampleStill', 'IMU_Task']
         self.build_run(preamble + globals_ + '\n'.join(function(source, n) for n in names) + scenario,
-                       ['Algorithm/attitude.c'],
-                       {'stm32f4xx_hal.h': '#include <stdint.h>\ntypedef struct { int unused; } SPI_HandleTypeDef;\n'})
+                       ['Algorithm/attitude.c', 'Algorithm/bit_open/alg_qekf.c',
+                        'Algorithm/bit_open/alg_kf.c', 'Algorithm/bit_open/lib_matrix.c',
+                        'Algorithm/bit_open/lib_filter.c', 'Algorithm/bit_open/lib_math.c'],
+                       {'stm32f4xx_hal.h': '#include <stdint.h>\ntypedef struct { int unused; } SPI_HandleTypeDef;\nuint32_t HAL_GetTick(void);\n'})
 
 
 if __name__ == '__main__':

@@ -54,7 +54,7 @@ void IMU_OnDataReady(uint16_t gpio_pin);
 const IMU_Status *IMU_GetStatus(void);
 /* 原子复制最近完整样本；没有完成过有效样本时返回 0。 */
 uint8_t IMU_CopyLatest(IMU_Sample *out);
-/* 切换飞行阶段反馈策略，并清除姿态互补积分项。 */
+/* 切换飞行阶段姿态反馈策略（发射前融合/发射后仅陀螺预测）；不清除 QEKF 状态。 */
 void IMU_SetFlightMode(uint8_t flight_mode);
 /* 设置传感器到机体坐标的旋转矩阵；矩阵必须为有效右手旋转。 */
 uint8_t IMU_SetInstallMatrix(const float matrix[3][3]);

@@ -82,6 +82,18 @@
 - **范围限定**：只改上述控制参数、时基和复位清理；自动布防、发射保护、真实发射流程、状态机、PWM 帧、日志/串口协议均未修改。
 - **证据边界**：参数来自 `LpfSweep`/`HandleFlight_v2` 的台架观察。主工程完成主机测试与 Keil 构建后，用户自行烧录并在**手持飞镖、手动挥动**条件下触发一次流程采集（2026-12-24 17:59）：自动布防、阈值触发、保护期、4 s 停波、日志/尾段正常，`error=0`，Kp 日志与配置一致；用户确认舵机趋势方向正确，并说明姿态/角度变化来自手持挥动，不是控制失效。该次不作为飞行或静噪验收；真实 PWM/舵机轴/机械/供电、5 ms 高采样、LPF 相位、Roll 闭环、大误差方向和飞行仍未验证。固定台架 40 Hz 数据只支持“静态残差未回退、与同采样参考吻合”，不构成飞行授权；仍须遵守 [R-011](RISKS.md#r-011当前姿态控制实飞不可用) 与 [R-013](RISKS.md#r-013低增益低通控制链仅固定台架静态验证)。
 
+## D-010
+
+**主工程姿态解算改用北理工开源 QEKF，发射阶段保留 `flight_mode` 门控**（2026-12-24，依据用户确认及 v3 迁移验证）
+
+- **状态**：已确认并实现（主机/Keil 通过；尚无主工程 QEKF 实机数据）
+- **来源**：用户 2026-12-24 指示“同样的，把主工程也改成 qekf”；实施前用户逐项确认：**保留主工程 `flight_mode` 门控**（发射前融合、发射后仅陀螺预测）、**不新增 `version` 命令**、保持主工程命令集/日志/协议不变。独立测试工程 `dart_v2_test_HandleFlight_v3` 的既有确认（开源默认参数 + 当前加速度种子、不额外设计加速度有效范围/失重门控）作为同源实现基础。
+- **参数与种子**：`Attitude` 由 `Algorithm/attitude.c` 驱动 `Algorithm/bit_open/alg_qekf.c`（6 状态 `[q0,q1,q2,q3,gyro_bias_x,gyro_bias_y]`）；`QEKF_Init(&q, 10, 0.01f, 1000, 1, 0.03f)` 与开源 `INS_Init` 一致；保留上电 1000 样本陀螺零偏校准（Z 固定 0，X/Y 在线估计）；静止加速度求 Roll/Pitch、Yaw=0 四元数写入初始前后验状态。对外 `roll_deg/pitch_deg/yaw_deg` 继续使用原固件 Z-Y-X 公式，不直接采用 QEKF 内部 Z-X-Y 命名的 `.roll/.pitch/.yaw`。
+- **发射阶段门控（与 v3 手动测试的区别）**：发射前 `flight_mode=0` 时 IMU 传 `gravity_feedback=1`，QEKF 融合加速度；检测到发射触发后 `flight_mode=1`（发射保护/飞行/失重）传 0，QEKF 仅用陀螺预测，保留已学习的 X/Y 偏置、P 协方差和 IIR 状态；`IMU_SetFlightMode` 不再清除互补积分或重建滤波器，结束后 `flight_mode=0` 可恢复融合。该选择与旧 Mahony 在 `flight_mode=1` 关闭重力反馈的行为及开源 SHOOTING/失重关闭 accel 的精神一致，避免发射机动加速度直接污染飞行姿态。QEKF 内部零向量/卡方/自适应与 LPF 仍生效，不额外增加显式模长/失重阈值。
+- **时间与故障保护**：`Algorithm/bit_open/lib_time.h` 的 `get_time_ms()` 接 `HAL_GetTick()`，使 QEKF 加速度二阶 IIR 真正递推（PID/反馈 LPF 仍由 DWT 实测 dt 驱动）；`alg_qekf.c/.h` 增加内部复位计数 `reset_count` 并统一自动初始化兜底参数为 `(10,0.01,1000,1,0.03)`；`Attitude_UpdateMode` 拒绝非法输入/未初始化，检查 `update_count`、`reset_count`、六维有限、X/Y 偏置 ±1 rad/s、四元数模长/Euler，失败时保留上一有效姿态并重播种，随后走既有 IMU 错误路径。
+- **范围**：只改主工程姿态解算及必要的时间/保护/测试；自动布防、发射检测、保护期、真实发射流程、状态机、控制链参数、PID/LPF/DWT dt、舵机映射/PWM 帧、USART2 命令集、日志/CSV/DLG2 均未改。**不新增 `version` 命令/日志列**（日志仍无固件版本串）。
+- **验证与边界**：`test_runtime_*.py` 13 项通过（含 `test_runtime_qekf.py` 的 QEKF 姿态 8 组与真实 `IMU_Task` 的 `prelaunch`/`gated` 两场景）；`test_core.c`、`test_servo_stop.c` 通过；viewer 8 项通过。Keil AC5 全量 Rebuild 0 Error/0 Warning，Code=55784 RO=2024 RW=900 ZI=105756（RAM 106656 B），HEX 162943 B / SHA-256 `8ECFF625795C49E38E64E7BA92BF03DD547CD9774C9EC11995C56FC6E27363D2`（日志 `MDK-ARM/keil-qekf-20261224.log`）。同源 v3 的两份**地面静止**日志显示 QEKF 静态稳定、无阻断问题，但 fin 步长 RMS 较 v2 固定基线高约 +17.5%/+27.8%（无限位/>20°/饱和，可能与本次陀螺高频噪声有关，未归因），且静态不能验证主工程偏置/动态/Yaw/强机动/发射后行为。**主工程 QEKF 尚未烧录；仍禁止飞行**，见 [R-014](RISKS.md#r-014-主工程-qekf-姿态仅主机与编译验证)。
+
 ## 尚未形成可追溯决策的事项
 
 以下是当前实现或建议，但尚无足够证据记录为“已确认设计决策”：

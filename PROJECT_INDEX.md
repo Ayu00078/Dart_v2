@@ -14,6 +14,7 @@
 | USART2 命令、文本/二进制日志 | [docs/usart2-protocol.md](docs/usart2-protocol.md) | `Service/console.c`、`Service/log_export.c`、主机工具 |
 | 舵机引脚、位置命名和台架命令 | [README.md](README.md#舵机位置) | `Algorithm/flight_types.h`、`Module/servo_control.c`、`App/flight_command.c` |
 | 状态机、飞行门控和控制器调用 | `App/flight_runtime.c` | `Algorithm/bit_open_control.c`、`Service/telemetry.c` |
+| 姿态解算/QEKF、IMU 融合与 `flight_mode` 门控 | `Algorithm/attitude.c`、`Algorithm/bit_open/alg_qekf.c`、`Module/imu_task.c` | [D-010](docs/context/DECISIONS.md#d-010)、[R-014](docs/context/RISKS.md#r-014-主工程-qekf-姿态仅主机与编译验证)、[软件验证说明](docs/flight-control-test.md#当前主机检查)；同源测试工程 `dart_v2_test_HandleFlight_v3` |
 | 设备驱动或 PWM 实现 | `Module/` | 对应 CubeMX 外设初始化与 Keil 工程 |
 | 评估已确认选择 | [docs/context/DECISIONS.md](docs/context/DECISIONS.md) | 相关实现 |
 | 风险和验证缺口 | [docs/context/RISKS.md](docs/context/RISKS.md) | 相关源码和测试 |

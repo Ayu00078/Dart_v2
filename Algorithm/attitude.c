@@ -1,16 +1,28 @@
 #include "attitude.h"
 #include <math.h>
+#include <string.h>
 
 #define ATTITUDE_RAD_TO_DEG       57.2957795131f
-#define ATTITUDE_GRAVITY          9.80665f
-#define ATTITUDE_KP               2.0f
-#define ATTITUDE_KI               0.05f
-#define ATTITUDE_ACCEL_MIN_SQ     (0.70f * 0.70f * ATTITUDE_GRAVITY * ATTITUDE_GRAVITY)
-#define ATTITUDE_ACCEL_MAX_SQ     (1.30f * 1.30f * ATTITUDE_GRAVITY * ATTITUDE_GRAVITY)
+/* 与开源 INS_Init 的 QEKF_Init 参数一致：Q1=10、Q2=0.01、R=1000、lambda=1、
+ * 加速度二阶 IIR 时间常数 0.03 s（由滤波库按 HAL_GetTick 实测间隔计算）。 */
+#define ATTITUDE_QEKF_Q1          10.0f
+#define ATTITUDE_QEKF_Q2          0.01f
+#define ATTITUDE_QEKF_R           1000.0f
+#define ATTITUDE_QEKF_LAMBDA      1.0f
+#define ATTITUDE_QEKF_ACCEL_LPF   0.03f
+/* 静止标定后的残余偏置远小于此值（校准判据本身限制 <0.15 rad/s）；超出说明
+ * QEKF 偏置状态已数值发散，不能把该输出当有效偏置/姿态继续使用。 */
+#define ATTITUDE_BIAS_LIMIT_RPS   1.0f
+
+static uint8_t IsFiniteVector(const float v[3])
+{
+  return (isfinite(v[0]) && isfinite(v[1]) && isfinite(v[2])) ? 1U : 0U;
+}
 
 static void UpdateEuler(Attitude *attitude)
 {
-  /* 四元数转欧拉角；pitch 的 asin 输入先钳位，避免浮点舍入越过 [-1,1]。 */
+  /* 四元数转欧拉角，沿用当前固件口径：Roll 绕 X、Pitch 绕 Y、Yaw 绕 Z（Z-Y-X）。
+   * 不使用 QEKF 内部按 Z-X-Y 命名/顺序算出的 q.pitch/q.roll/q.yaw。 */
   float sin_pitch = 2.0f * (attitude->q0 * attitude->q2 -
                             attitude->q3 * attitude->q1);
   if (sin_pitch > 1.0f)
@@ -34,26 +46,86 @@ static void UpdateEuler(Attitude *attitude)
                       ATTITUDE_RAD_TO_DEG;
 }
 
+static uint8_t SeedFilter(Attitude *attitude, const float seed_q[4])
+{
+  Quaternion_DataTypeDef *qekf = &attitude->qekf;
+  uint8_t i;
+
+  /* QEKF_Init 不负责清零整个对象；先清空，避免残留旧偏置/滤波状态。
+   * 成功后再把当前姿态写入状态与预测状态，作为协方差仍为初始值的种子。 */
+  memset(qekf, 0, sizeof(*qekf));
+  attitude->filter_ready = 0U;
+  if (!QEKF_Init(qekf, ATTITUDE_QEKF_Q1, ATTITUDE_QEKF_Q2, ATTITUDE_QEKF_R,
+                 ATTITUDE_QEKF_LAMBDA, ATTITUDE_QEKF_ACCEL_LPF))
+  {
+    return 0U;
+  }
+  for (i = 0U; i < 4U; i++)
+  {
+    qekf->ekf.xhat_data[i] = seed_q[i];
+    qekf->ekf.xhatminus_data[i] = seed_q[i];
+    qekf->ekf.FilteredValue[i] = seed_q[i];
+    qekf->q[i] = seed_q[i];
+  }
+  attitude->filter_ready = 1U;
+  return 1U;
+}
+
+static void RestoreSeed(Attitude *attitude, const float seed_q[4])
+{
+  /* 滤波器内部发生数值异常后回到上一有效姿态；下一有效样本从该姿态继续。 */
+  attitude->q0 = seed_q[0];
+  attitude->q1 = seed_q[1];
+  attitude->q2 = seed_q[2];
+  attitude->q3 = seed_q[3];
+  UpdateEuler(attitude);
+  (void)SeedFilter(attitude, seed_q);
+}
+
 void Attitude_Init(Attitude *attitude, const float accel_mps2[3])
 {
-  /* 静止加速度近似表示重力方向；它能确定 roll/pitch，不能观测 yaw。 */
-  float roll = atan2f(accel_mps2[1], accel_mps2[2]);
-  float pitch = atan2f(-accel_mps2[0],
-                       sqrtf(accel_mps2[1] * accel_mps2[1] +
-                             accel_mps2[2] * accel_mps2[2]));
-  float cr = cosf(roll * 0.5f);
-  float sr = sinf(roll * 0.5f);
-  float cp = cosf(pitch * 0.5f);
-  float sp = sinf(pitch * 0.5f);
+  float ax = 0.0f, ay = 0.0f, az = 0.0f;
+  float roll = 0.0f, pitch = 0.0f;
+  float cr, sr, cp, sp;
+  float seed[4];
+
+  if (attitude == 0)
+  {
+    return;
+  }
+  /* 无效加速度不能确定初始姿态；此时退回水平单位四元数，但不接受 NaN/Inf。 */
+  if (accel_mps2 != 0 && IsFiniteVector(accel_mps2))
+  {
+    ax = accel_mps2[0];
+    ay = accel_mps2[1];
+    az = accel_mps2[2];
+    roll = atan2f(ay, az);
+    pitch = atan2f(-ax, sqrtf(ay * ay + az * az));
+    if (!isfinite(roll) || !isfinite(pitch))
+    {
+      roll = 0.0f;
+      pitch = 0.0f;
+    }
+  }
+  cr = cosf(roll * 0.5f);
+  sr = sinf(roll * 0.5f);
+  cp = cosf(pitch * 0.5f);
+  sp = sinf(pitch * 0.5f);
 
   attitude->q0 = cr * cp;
   attitude->q1 = sr * cp;
   attitude->q2 = cr * sp;
   attitude->q3 = -sr * sp;
-  attitude->integral_x = 0.0f;
-  attitude->integral_y = 0.0f;
-  attitude->integral_z = 0.0f;
   UpdateEuler(attitude);
+  seed[0] = attitude->q0;
+  seed[1] = attitude->q1;
+  seed[2] = attitude->q2;
+  seed[3] = attitude->q3;
+  if (!SeedFilter(attitude, seed))
+  {
+    /* 初始化失败时保留 Euler 初值，但 Update 会拒绝推进。 */
+    attitude->filter_ready = 0U;
+  }
 }
 
 void Attitude_Update(Attitude *attitude, const float gyro_rps[3],
@@ -66,64 +138,79 @@ uint8_t Attitude_UpdateMode(Attitude *attitude, const float gyro_rps[3],
                             const float accel_mps2[3], float dt,
                             uint8_t gravity_feedback)
 {
-  float gx, gy, gz;
-  float qn0, qn1, qn2, qn3;
-  float accel_sq, q0, q1, q2, q3, reciprocal_norm;
+  float old_q[4];
+  float norm_sq;
+  float reciprocal_norm;
+  uint64_t update_count_before;
+  uint32_t reset_count_before;
+  uint8_t i;
 
-  /* 无效指针、采样间隔或 NaN 都立即拒绝，失败时不推进姿态状态。 */
-  if (attitude==0 || gyro_rps==0 || accel_mps2==0 || dt<=0.0f || dt>=0.020f ||
-      dt!=dt || gyro_rps[0]!=gyro_rps[0] || gyro_rps[1]!=gyro_rps[1] ||
-      gyro_rps[2]!=gyro_rps[2] || accel_mps2[0]!=accel_mps2[0] ||
-      accel_mps2[1]!=accel_mps2[1] || accel_mps2[2]!=accel_mps2[2]) return 0U;
-  gx=gyro_rps[0]; gy=gyro_rps[1]; gz=gyro_rps[2];
-  accel_sq=accel_mps2[0]*accel_mps2[0]+accel_mps2[1]*accel_mps2[1]+accel_mps2[2]*accel_mps2[2];
-  q0=attitude->q0; q1=attitude->q1; q2=attitude->q2; q3=attitude->q3;
-
-  if ((gravity_feedback != 0U) && (accel_sq > ATTITUDE_ACCEL_MIN_SQ) &&
-      (accel_sq < ATTITUDE_ACCEL_MAX_SQ))
+  /* 无效参数、未初始化的滤波器或非有限输入均立即拒绝，失败时不推进姿态状态。
+   * Dart_v2 由 IMU 按 flight_mode 决定 gravity_feedback：发射前融合；检测发射后
+   * （发射保护/飞行）仅陀螺预测，结束后可恢复融合。QEKF 内部另有零加速度向量不融合、
+   * 卡方门控与自适应增益，这里不另加 Mahony 时代的 0.7–1.3 g 或失重模长门限。 */
+  if (attitude == 0 || gyro_rps == 0 || accel_mps2 == 0 ||
+      attitude->filter_ready == 0U || !(dt > 0.0f && dt < 0.020f) || !isfinite(dt) ||
+      !IsFiniteVector(gyro_rps) || !IsFiniteVector(accel_mps2))
   {
-    float ax;
-    float ay;
-    float az;
-    float vx;
-    float vy;
-    float vz;
-    float ex;
-    float ey;
-    float ez;
+    return 0U;
+  }
+  old_q[0] = attitude->q0;
+  old_q[1] = attitude->q1;
+  old_q[2] = attitude->q2;
+  old_q[3] = attitude->q3;
+  update_count_before = attitude->qekf.update_count;
+  reset_count_before = attitude->qekf.reset_count;
 
-    /* 实测重力方向与四元数预测方向的叉积，转换成陀螺角速度反馈误差。 */
-    reciprocal_norm = 1.0f / sqrtf(accel_sq);
-    ax = accel_mps2[0] * reciprocal_norm;
-    ay = accel_mps2[1] * reciprocal_norm;
-    az = accel_mps2[2] * reciprocal_norm;
-    vx = 2.0f * (q1 * q3 - q0 * q2);
-    vy = 2.0f * (q0 * q1 + q2 * q3);
-    vz = q0 * q0 - q1 * q1 - q2 * q2 + q3 * q3;
-    ex = ay * vz - az * vy;
-    ey = az * vx - ax * vz;
-    ez = ax * vy - ay * vx;
-    attitude->integral_x += ATTITUDE_KI * ex * dt;
-    attitude->integral_y += ATTITUDE_KI * ey * dt;
-    attitude->integral_z += ATTITUDE_KI * ez * dt;
-    gx += ATTITUDE_KP * ex + attitude->integral_x;
-    gy += ATTITUDE_KP * ey + attitude->integral_y;
-    gz += ATTITUDE_KP * ez + attitude->integral_z;
+  QEKF_Update(&attitude->qekf, gyro_rps[0], gyro_rps[1], gyro_rps[2],
+              accel_mps2[0], accel_mps2[1], accel_mps2[2], dt,
+              gravity_feedback != 0U ? 1U : 0U);
+
+  /* QEKF_Update 在先验状态异常等提前返回路径不会递增 update_count / 写入 q.q；
+   * 后验/偏置非有限或先验四元数退回单位时，内部 ResetState/q2sum 分支会递增
+   * reset_count。两类情况都不能把内部重置后的单位四元数当有效新姿态。 */
+  if (attitude->qekf.update_count != update_count_before + 1ULL ||
+      attitude->qekf.reset_count != reset_count_before)
+  {
+    RestoreSeed(attitude, old_q);
+    return 0U;
   }
 
-  /* q̇ = 1/2 q⊗ω；显式欧拉积分后再归一化，抑制数值误差累积。 */
-  gx *= 0.5f * dt;
-  gy *= 0.5f * dt;
-  gz *= 0.5f * dt;
-  qn0=q0-q1*gx-q2*gy-q3*gz;
-  qn1=q1+q0*gx+q2*gz-q3*gy;
-  qn2=q2+q0*gy-q1*gz+q3*gx;
-  qn3=q3+q0*gz+q1*gy-q2*gx;
-  reciprocal_norm=sqrtf(qn0*qn0+qn1*qn1+qn2*qn2+qn3*qn3);
-  if(reciprocal_norm!=reciprocal_norm||reciprocal_norm<1.0e-6f) return 0U;
-  reciprocal_norm=1.0f/reciprocal_norm;
-  attitude->q0=qn0*reciprocal_norm; attitude->q1=qn1*reciprocal_norm;
-  attitude->q2=qn2*reciprocal_norm; attitude->q3=qn3*reciprocal_norm;
+  /* 先检查六维状态均为有限值（四元数 + X/Y 陀螺偏置），再检查四元数模长。 */
+  for (i = 0U; i < attitude->qekf.ekf.xhatSize; i++)
+  {
+    if (!isfinite(attitude->qekf.ekf.xhat_data[i]))
+    {
+      RestoreSeed(attitude, old_q);
+      return 0U;
+    }
+  }
+  if (fabsf(attitude->qekf.ekf.xhat_data[4]) > ATTITUDE_BIAS_LIMIT_RPS ||
+      fabsf(attitude->qekf.ekf.xhat_data[5]) > ATTITUDE_BIAS_LIMIT_RPS)
+  {
+    RestoreSeed(attitude, old_q);
+    return 0U;
+  }
+  norm_sq = attitude->qekf.ekf.xhat_data[0] * attitude->qekf.ekf.xhat_data[0] +
+            attitude->qekf.ekf.xhat_data[1] * attitude->qekf.ekf.xhat_data[1] +
+            attitude->qekf.ekf.xhat_data[2] * attitude->qekf.ekf.xhat_data[2] +
+            attitude->qekf.ekf.xhat_data[3] * attitude->qekf.ekf.xhat_data[3];
+  if (!isfinite(norm_sq) || !(norm_sq > 1.0e-12f) || norm_sq > 4.0f)
+  {
+    RestoreSeed(attitude, old_q);
+    return 0U;
+  }
+  reciprocal_norm = 1.0f / sqrtf(norm_sq);
+  attitude->q0 = attitude->qekf.ekf.xhat_data[0] * reciprocal_norm;
+  attitude->q1 = attitude->qekf.ekf.xhat_data[1] * reciprocal_norm;
+  attitude->q2 = attitude->qekf.ekf.xhat_data[2] * reciprocal_norm;
+  attitude->q3 = attitude->qekf.ekf.xhat_data[3] * reciprocal_norm;
   UpdateEuler(attitude);
+  if (!isfinite(attitude->roll_deg) || !isfinite(attitude->pitch_deg) ||
+      !isfinite(attitude->yaw_deg))
+  {
+    RestoreSeed(attitude, old_q);
+    return 0U;
+  }
   return 1U;
 }

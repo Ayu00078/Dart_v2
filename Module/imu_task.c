@@ -310,7 +310,7 @@ void IMU_Task(void)
     last_sample_cycles = sample_cycles;
     if (dt <= 0.0f || dt >= 0.020f)
     {
-      /* 梯形近似用前后陀螺均值，降低离散积分误差；飞行模式可关闭重力反馈。 */
+      /* 梯形近似用前后陀螺均值，降低离散积分误差。 */
       /* 重新建立计时基准但不积分未知间隔；下一条有效样本继续尝试恢复。 */
       previous_gyro[0]=gyro[0]; previous_gyro[1]=gyro[1]; previous_gyro[2]=gyro[2];
       imu_status.error = BMI088_ERROR_DRDY_TIMEOUT;
@@ -321,6 +321,9 @@ void IMU_Task(void)
       float mid[3] = {(gyro[0]+previous_gyro[0])*0.5f,
                       (gyro[1]+previous_gyro[1])*0.5f,
                       (gyro[2]+previous_gyro[2])*0.5f};
+      /* Dart_v2 QEKF：发射前 flight_mode=0 时融合加速度；检测到发射后
+       * flight_mode=1（发射保护/飞行/失重）仅用陀螺预测，但保留 QEKF 偏置、
+       * 协方差与 IIR 状态；IMU_SetFlightMode 不重建姿态滤波器，结束后可恢复融合。 */
       if (!Attitude_UpdateMode(&attitude, mid, latest_accel, dt, flight_mode ? 0U : 1U))
       {
         imu_status.error=BMI088_ERROR_ATTITUDE;
@@ -366,7 +369,7 @@ uint8_t IMU_CopyLatest(IMU_Sample *out)
 void IMU_SetFlightMode(uint8_t enabled)
 {
   flight_mode=enabled?1U:0U;
-  attitude.integral_x=0.0f; attitude.integral_y=0.0f; attitude.integral_z=0.0f;
+  /* QEKF 状态跨越 flight_mode 边界保留：发射触发只切换为纯陀螺预测，不清偏置/协方差。 */
 }
 
 uint8_t IMU_SetInstallMatrix(const float matrix[3][3])

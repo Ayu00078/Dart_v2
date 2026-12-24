@@ -41,6 +41,9 @@ extern "C"
         uint8_t stable_flag;
         uint64_t error_count;
         uint64_t update_count;
+        /* 内部数值复位（ResetState / 先验四元数退回单位）的累计次数。
+         * 上层据此识别“函数返回但状态已被重置”，不能把单位四元数当有效新姿态。 */
+        uint32_t reset_count;
 
         float Q1; /* 四元数状态过程噪声密度，构造 Q 时乘以 dt。 */
         float Q2; /* 陀螺偏置状态过程噪声密度，构造 Q 时乘以 dt。 */
@@ -75,9 +78,6 @@ extern "C"
 
     /* 输入角速度 rad/s、加速度 m/s² 和实际采样间隔 s；use_imu=0 时只做预测。 */
     void QEKF_Update(Quaternion_DataTypeDef *quaternion, float gx, float gy, float gz, float ax, float ay, float az, float dt, uint8_t use_imu);
-    static void QEKF_F_Linearization_P_Fading(Quaternion_DataTypeDef *quaternion);
-    static void QEKF_SetH(Quaternion_DataTypeDef *quaternion);
-    static void QEKF_xhatUpdate(Quaternion_DataTypeDef *quaternion);
 
     /* 配置噪声、协方差衰减和加速度低通；成功返回 1。 */
     uint8_t QEKF_Init(Quaternion_DataTypeDef *quaternion, float process_noise1, float process_noise2, float measure_noise, float lambda, float lpf);
