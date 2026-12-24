@@ -11,7 +11,7 @@ typedef struct
   uint8_t calibrated;
 } FlightConfig;
 
-/* 装入可供离线阅读/测试的示例值，并明确标为未标定。 */
+/* 装入当前装配已确认的默认配置；更换机构后须重新标定。 */
 void FlightConfig_LoadExample(FlightConfig *config);
 /* 校验标定标记、安装矩阵和每路舵机映射端点；成功返回非零。 */
 uint8_t FlightConfig_Validate(const FlightConfig *config);

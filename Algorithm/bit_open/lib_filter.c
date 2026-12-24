@@ -10,16 +10,16 @@
 #include "lib_filter.h"
 #include "lib_math.h"
 #include "lib_time.h"
+#include <float.h>
 
 /* 初始化一阶低通滤波器的截止参数和时间基准。 */
 void Filter_Lowpass_Init(float cut_off_frq, Filter_Lowpass_TypeDef *lpf)
 {
-	/* 初始化滤波参数和时钟基准；历史输出由调用方或静态初始化提供。 */
     lpf->cut_off_frq = cut_off_frq;
-    /* 沿用移植库的双精度中间量及固定步长。 */
-    const double scaled = (double)lpf->cut_off_frq * 0.001;
-    lpf->filt_para = (float)(scaled / (scaled + 1.0));
-    lpf->last_tick = 0;
+    lpf->filt_para = 0.0f;
+    lpf->calc_frq = 0.0f;
+    lpf->filted_val = 0.0f;
+    lpf->filted_last_val = 0.0f;
 }
 
 /* 兼容旧接口的 NaN 诊断占位函数；当前实现不输出诊断信息。 */
@@ -28,27 +28,23 @@ int if_NAN(void)
     return 0;
 }
 
-float Filter_Lowpass(float val, Filter_Lowpass_TypeDef *lpf)
+float Filter_Lowpass(float val, Filter_Lowpass_TypeDef *lpf, float dt_s)
 {
-	/* 一阶递推 y[k]=alpha·x[k]+(1-alpha)·y[k-1]；alpha 沿用 cutoff*0.001 参数化。 */
+    float scaled;
+    if (!(dt_s > 0.0f && dt_s <= FLT_MAX)) return 0.0f;
     // 非数值输入不进入递推，避免污染滤波器保存的历史状态。
     if(isnan(val)){
         if_NAN();
         return 0;
     }
-    float now = get_time_ms();
-    float period = now - lpf->last_tick;
-    lpf->last_tick = now;
-
-    if(period <= 0.0f) period = 1.0f;
-
-    /* alpha 按当前移植库的参数定义计算，并记录实际更新频率供观察。 */
-    lpf->filt_para = (lpf->cut_off_frq * 0.001f) / (lpf->cut_off_frq * 0.001f + 1.0f);
+    /* 与本次 PID 的积分、微分共用一个时间间隔，不在滤波器里另读时钟。 */
+    scaled = lpf->cut_off_frq * dt_s;
+    lpf->filt_para = scaled / (scaled + 1.0f);
     if ((lpf->filt_para > 0) && (lpf->filt_para <= 1.0f))
     {
         lpf->filted_val = lpf->filt_para * val + (1.0f - lpf->filt_para) * lpf->filted_last_val;
         lpf->filted_last_val = lpf->filted_val;
-        lpf->calc_frq = 1000.0f / (float)period;
+        lpf->calc_frq = 1.0f / dt_s;
         return lpf->filted_val;
     }
     else

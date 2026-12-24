@@ -5,6 +5,10 @@
 typedef int HAL_StatusTypeDef,GPIO_PinState,SPI_HandleTypeDef,ADC_HandleTypeDef;
 typedef struct { int Instance,RxState,ErrorCode; } UART_HandleTypeDef;
 typedef struct { int Instance; unsigned compare[2]; } TIM_HandleTypeDef;
+typedef struct { uint32_t CYCCNT; } HostDwt;
+extern HostDwt host_dwt;
+#define DWT (&host_dwt)
+#define HAL_RCC_GetHCLKFreq() 100000000U
 enum { HAL_OK,HAL_ERROR,HAL_BUSY,HAL_UART_STATE_BUSY_RX };
 enum { GPIO_PIN_RESET,GPIO_PIN_SET,GPIOB,GPIO_PIN_0,GPIO_PIN_1 };
 enum { TIM_CHANNEL_1,TIM_CHANNEL_2,TIM2,TIM2_IRQn,USART2,USART6 };

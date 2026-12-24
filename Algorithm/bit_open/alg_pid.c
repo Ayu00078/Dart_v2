@@ -8,8 +8,9 @@
  */
 
 #include "alg_pid.h"
+#include <float.h>
 
-/* 绝对位置式与增量式都共享这些参数；周期目前由结构体内固定为 1 ms。 */
+/* 初始化时尚无控制间隔，首步由调用方从采集起点计时。 */
 void PID_Init(PID_TypeDef* pid, float kp, float ki, float kd, float kf,
               float sum_max, float output_max, float kd_cutoff_frq, float kf_cutoff_frq)
 {
@@ -17,7 +18,7 @@ void PID_Init(PID_TypeDef* pid, float kp, float ki, float kd, float kf,
     pid->kp = kp;
     pid->ki = ki;
     pid->kd = kd;
-    pid->dt = 0.001f;
+    pid->dt = 0.0f;
     pid->kf = kf;
     pid->sum_max = sum_max;
     pid->output_max = output_max;
@@ -32,8 +33,10 @@ void PID_Clear(PID_TypeDef* pid)
     pid->output = 0;
 }
 
-float PID_Calc(PID_TypeDef* pid)
+float PID_Calc(PID_TypeDef* pid, float dt_s)
 {
+    if (!(dt_s > 0.0f && dt_s <= FLT_MAX)) return 0.0f;
+    pid->dt = dt_s;
     /* ref 是期望值，fdb 是测量值；误差始终按“期望减测量”定义。 */
     if(pid->pid_mode == PID_POSITION)
     {
@@ -51,9 +54,9 @@ float PID_Calc(PID_TypeDef* pid)
         /* 梯形积分用当前/上次误差的均值，之后先限制积分状态。 */
         pid->sum = (float)((double)pid->sum + (double)pid->ki * 0.5 * (double)(pid->err[0] + pid->err[1]) * (double)pid->dt);
         LimitMax(pid->sum, pid->sum_max);
-        /* 前馈只对目标值变化率求导，避免反馈噪声直接进入此项。 */
-        pid->output_fdf = Filter_Lowpass((pid->kf * ref_dError), &(pid->kf_filter));
-        pid->output = pid->kp * Error + pid->sum + pid->kd * Filter_Lowpass(dError / pid->dt, &(pid->d_filter));
+        /* 保留原前馈的目标差分定义。 */
+        pid->output_fdf = Filter_Lowpass(pid->kf * ref_dError, &pid->kf_filter, pid->dt);
+        pid->output = pid->kp * Error + pid->sum + pid->kd * Filter_Lowpass(dError / pid->dt, &pid->d_filter, pid->dt);
         pid->output += pid->output_fdf;
         LimitMax(pid->output, pid->output_max);
     }
@@ -82,8 +85,8 @@ float PID_Calc(PID_TypeDef* pid)
             pid->sum = Error + pid->err_lim / pid->kp;
         }
         LimitMax(pid->sum, pid->sum_max);
-        pid->output_fdf = Filter_Lowpass((pid->kf * ref_dError), &(pid->kf_filter));
-        pid->output = pid->kp * dError + pid->ki * pid->sum + pid->kd * Filter_Lowpass(ddError, &(pid->d_filter));
+        pid->output_fdf = Filter_Lowpass(pid->kf * ref_dError, &pid->kf_filter, pid->dt);
+        pid->output = pid->kp * dError + pid->ki * pid->sum + pid->kd * Filter_Lowpass(ddError, &pid->d_filter, pid->dt);
         pid->output += pid->output_fdf;
         float temp_limit = pid->output;
         LimitMax(pid->output, pid->output_max);
@@ -150,7 +153,7 @@ void FuzzyPID_Init(FuzzyPID_TypeDef* fuzzy_pid,
     fuzzy_pid->error_range = *error_range;
     fuzzy_pid->error_change_range = *error_change_range;
 
-    fuzzy_pid->dt = 0.001f;
+    fuzzy_pid->dt = 0.0f;
     fuzzy_pid->kf = kf;
     fuzzy_pid->sum_max = sum_max;
     fuzzy_pid->output_max = output_max;
@@ -165,10 +168,12 @@ void FuzzyPID_Clear(FuzzyPID_TypeDef* fuzzy_pid)
     fuzzy_pid->output = 0;
 }
 
-float FuzzyPID_Calc(FuzzyPID_TypeDef* fuzzy_pid)
+float FuzzyPID_Calc(FuzzyPID_TypeDef* fuzzy_pid, float dt_s)
 {
     /* 先按误差和误差差分刷新三个 PID 系数，再执行带限幅的位置式 PID。 */
     float Error = 0.0f;
+    if (!(dt_s > 0.0f && dt_s <= FLT_MAX)) return 0.0f;
+    fuzzy_pid->dt = dt_s;
     Error = fuzzy_pid->ref - fuzzy_pid->fdb;
     fuzzy_pid->err[1] = fuzzy_pid->err[0];
     fuzzy_pid->err[0] = Error;
@@ -185,8 +190,9 @@ float FuzzyPID_Calc(FuzzyPID_TypeDef* fuzzy_pid)
     fuzzy_pid->sum = (float)((double)fuzzy_pid->sum + (double)fuzzy_pid->ki * 0.5 *
                             (double)(fuzzy_pid->err[0] + fuzzy_pid->err[1]) * (double)fuzzy_pid->dt);
     LimitMax(fuzzy_pid->sum, fuzzy_pid->sum_max);
-    fuzzy_pid->output_fdf = Filter_Lowpass((fuzzy_pid->kf * fuzzy_pid->ref_derror), &(fuzzy_pid->kf_filter));
-    fuzzy_pid->output = fuzzy_pid->kp * Error + fuzzy_pid->sum + fuzzy_pid->kd * Filter_Lowpass(fuzzy_pid->derror / fuzzy_pid->dt, &(fuzzy_pid->d_filter));
+    fuzzy_pid->output_fdf = Filter_Lowpass(fuzzy_pid->kf * fuzzy_pid->ref_derror, &fuzzy_pid->kf_filter, dt_s);
+    fuzzy_pid->output = fuzzy_pid->kp * Error + fuzzy_pid->sum + fuzzy_pid->kd *
+                        Filter_Lowpass(fuzzy_pid->derror / fuzzy_pid->dt, &fuzzy_pid->d_filter, dt_s);
     fuzzy_pid->output += fuzzy_pid->output_fdf;
     LimitMax(fuzzy_pid->output, fuzzy_pid->output_max);
     return fuzzy_pid->output;
@@ -328,7 +334,7 @@ void FuzzyEPID_Init(FuzzyPID_TypeDef* fuzzy_pid,
     fuzzy_pid->kd_set = kd_set;
     fuzzy_pid->error_range = *error_range;
 
-    fuzzy_pid->dt = 0.001f;
+    fuzzy_pid->dt = 0.0f;
     fuzzy_pid->kf = kf;
     fuzzy_pid->sum_max = sum_max;
     fuzzy_pid->output_max = output_max;
@@ -343,10 +349,12 @@ void FuzzyEPID_Clear(FuzzyPID_TypeDef* fuzzy_pid)
     fuzzy_pid->output = 0;
 }
 
-float FuzzyEPID_Calc(FuzzyPID_TypeDef* fuzzy_pid)
+float FuzzyEPID_Calc(FuzzyPID_TypeDef* fuzzy_pid, float dt_s)
 {
     /* 一维版本只根据误差调整 kp/ki/kd，其余积分、微分和前馈结构沿用 PID。 */
     float Error = 0.0f;
+    if (!(dt_s > 0.0f && dt_s <= FLT_MAX)) return 0.0f;
+    fuzzy_pid->dt = dt_s;
     Error = fuzzy_pid->ref - fuzzy_pid->fdb;
     fuzzy_pid->err[1] = fuzzy_pid->err[0];
     fuzzy_pid->err[0] = Error;
@@ -363,8 +371,9 @@ float FuzzyEPID_Calc(FuzzyPID_TypeDef* fuzzy_pid)
     fuzzy_pid->sum = (float)((double)fuzzy_pid->sum + (double)fuzzy_pid->ki * 0.5 *
                             (double)(fuzzy_pid->err[0] + fuzzy_pid->err[1]) * (double)fuzzy_pid->dt);
     LimitMax(fuzzy_pid->sum, fuzzy_pid->sum_max);
-    fuzzy_pid->output_fdf = Filter_Lowpass((fuzzy_pid->kf * fuzzy_pid->ref_derror), &(fuzzy_pid->kf_filter));
-    fuzzy_pid->output = fuzzy_pid->kp * Error + fuzzy_pid->sum + fuzzy_pid->kd * Filter_Lowpass(fuzzy_pid->derror / fuzzy_pid->dt, &(fuzzy_pid->d_filter));
+    fuzzy_pid->output_fdf = Filter_Lowpass(fuzzy_pid->kf * fuzzy_pid->ref_derror, &fuzzy_pid->kf_filter, dt_s);
+    fuzzy_pid->output = fuzzy_pid->kp * Error + fuzzy_pid->sum + fuzzy_pid->kd *
+                        Filter_Lowpass(fuzzy_pid->derror / fuzzy_pid->dt, &fuzzy_pid->d_filter, dt_s);
     fuzzy_pid->output += fuzzy_pid->output_fdf;
     LimitMax(fuzzy_pid->output, fuzzy_pid->output_max);
     return fuzzy_pid->output;

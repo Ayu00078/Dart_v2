@@ -40,11 +40,18 @@ static uint32_t launch_time_us;
 static uint8_t control_valid;
 static BitOpenControl bit_open_control;
 static uint8_t prelaunch_attitude_valid;
+/* 相邻有效控制更新的 DWT 周期差，换算为 PID/滤波共用的实测步长。 */
+static uint32_t last_control_cycles;
+static uint32_t control_clock_hz;
+static uint8_t control_clock_valid;
 
 void Flight_Init(void)
 {
   /* 初始化顺序：默认配置与轴变换、RAM 日志、算法；有效标定时才启动 PWM。 */
   FlightConfig_LoadExample(&flight_config);
+  control_clock_hz = HAL_RCC_GetHCLKFreq();
+  last_control_cycles = DWT->CYCCNT;
+  control_clock_valid = 0U;
   if (!IMU_SetInstallMatrix((const float (*)[3])flight_config.sensor_to_body))
   {
     Error_Handler();
@@ -154,6 +161,8 @@ uint8_t Flight_Arm(uint32_t now)
   flight_state = FLIGHT_STATE_WAIT_LAUNCH;
   flight_error = FLIGHT_ERROR_NONE;
   control_valid = 0U;
+  control_clock_valid = 0U;
+  last_control_cycles = DWT->CYCCNT;
   auto_arm_attempted = 1U;
   Buzzer_Arm(now);
   candidate = 0U;
@@ -273,6 +282,29 @@ static void WaitForLaunch(uint32_t now)
   }
 }
 
+/* 沿用 TryChange/LpfSweep/HandleFlight_v2 的实测步长定义：只统计相邻有效
+ * PID 更新之间的时间；门控拒绝/等待新样本不推进 PID 时钟，而由下一次步长
+ * 覆盖。首次有效更新使用本轮 5–10 ms 门控间隔；后续用 DWT 周期差除以 HCLK。
+ * 与已验证实现一致，不额外限制控制间隔上限；IMU 样本自身 dt<20 ms 仍由
+ * 原采样门槛强制。 */
+static uint8_t ControlStepDt(uint32_t gate_ms, uint32_t begin_cycles, float *dt_s)
+{
+  uint32_t cycles;
+  if (!dt_s) return 0U;
+  if (!control_clock_valid)
+  {
+    if (gate_ms == 0U) return 0U;
+    *dt_s = (float)gate_ms * 0.001f;
+    return FlightMath_IsFinite(*dt_s) && *dt_s > 0.0f;
+  }
+  if (control_clock_hz == 0U) control_clock_hz = HAL_RCC_GetHCLKFreq();
+  if (control_clock_hz == 0U) return 0U;
+  cycles = begin_cycles - last_control_cycles;
+  if (cycles == 0U) return 0U;
+  *dt_s = (float)cycles / (float)control_clock_hz;
+  return FlightMath_IsFinite(*dt_s) && *dt_s > 0.0f;
+}
+
 static void UpdateState(uint32_t now)
 {
   IMU_Sample sample;
@@ -338,6 +370,8 @@ static void UpdateState(uint32_t now)
       last_imu_sequence = sample.sequence;
       last_sample_tick = now;
       last_control_tick = now;
+      control_clock_valid = 0U;
+      last_control_cycles = DWT->CYCCNT;
       flight_state = FLIGHT_STATE_FLIGHT;
     }
     return;
@@ -377,18 +411,28 @@ static void UpdateState(uint32_t now)
     {
       /* 先算完四路，再一次性发布整帧；计算或提交失败时不写部分通道。 */
       float bit_fin[SERVO_COUNT];
+      float control_dt_s;
+      uint32_t begin_cycles;
       uint8_t weightless =
           (sample.accel_mps2.x * sample.accel_mps2.x + sample.accel_mps2.y * sample.accel_mps2.y +
                sample.accel_mps2.z * sample.accel_mps2.z <
            4.0f)
               ? 1U
               : 0U;
-      if (!BitOpenControl_Update(&bit_open_control, &sample, (uint32_t)(now - launch_tick), weightless,
-                                 bit_fin))
+      begin_cycles = DWT->CYCCNT;
+      if (!ControlStepDt(elapsed, begin_cycles, &control_dt_s))
       {
         ReportFault(FLIGHT_ERROR_MATH);
         return;
       }
+      if (!BitOpenControl_Update(&bit_open_control, &sample, (uint32_t)(now - launch_tick),
+                                 control_dt_s, weightless, bit_fin))
+      {
+        ReportFault(FLIGHT_ERROR_MATH);
+        return;
+      }
+      last_control_cycles = begin_cycles;
+      control_clock_valid = 1U;
       if (bit_open_control.phase == BIT_OPEN_PHASE_FINISHED)
       {
         FinishFlight(now);

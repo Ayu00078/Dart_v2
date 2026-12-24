@@ -9,6 +9,12 @@
 #define BIT_RAD_TO_DEG 57.295779513f
 #define BIT_DEG_TO_RAD 0.0174532925199433f
 
+/* 速率反馈陀螺一阶低通：沿用 LpfSweep 已验证的库参数定义。
+ * alpha = fc*dt/(1+fc*dt)：fc=80 在 5 ms 控制步长下 alpha≈0.286
+ * （时间常数约 17.5 ms）；fc 是该库的截止参数，不是以 Hz 计的 -3 dB 带宽。
+ * 姿态更新/外环仍使用原始 IMU 样本；仅送速率内环的陀螺反馈副本经过滤波。 */
+#define RATE_GYRO_LPF_PARAM 80.0f
+
 /*
  * 本适配器负责把 IMU 样本送入飞行控制器，并将角速度环输出交给四翼分配。
  * 姿态角直接由 IMU 样本 q_nb 计算，公式与 Algorithm/attitude.c 完全一致，
@@ -39,13 +45,19 @@ static PID_TypeDef pid_v, pid_h, pid_r;
 static PID_TypeDef pid_v_omega;
 static FuzzyPID_TypeDef fuzzy_v_omega, fuzzy_h_omega, fuzzy_r_omega;
 
-/* 水平、垂直模糊 PID 系数沿用原移植值；本次只校正坐标来源和舵面方向。 */
-static float fuzzy_h_kp[7] = {2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f};
+/* 仅用于速率环反馈的机体系陀螺一阶低通状态（0=Roll/X, 1=Pitch/Y, 2=Yaw/Z）。 */
+static Filter_Lowpass_TypeDef gyro_feedback_lpf[3];
+static float gyro_feedback_dps[3];
+
+/* 本轮按 LpfSweep 最终配置落地：h/v Kp=0.2、h/v 模糊速率环 Kd 表 ×0.2，
+ * 并仅新增上述 x/y/z 速率反馈陀螺一阶低通；Roll/外环/Stage2 纯 D PID、
+ * Ki/Kf、模糊规则、sqrt 映射、混控与限幅保持不变。 */
+static float fuzzy_h_kp[7] = {0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
 static float fuzzy_h_ki[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-static float fuzzy_h_kd[7] = {0.003f, 0.0025f, 0.0015f, 0.001f, 0.0015f, 0.0025f, 0.003f};
-static float fuzzy_v_kp[7] = {2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f, 2.0f};
+static float fuzzy_h_kd[7] = {0.0006f, 0.0005f, 0.0003f, 0.0002f, 0.0003f, 0.0005f, 0.0006f};
+static float fuzzy_v_kp[7] = {0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
 static float fuzzy_v_ki[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-static float fuzzy_v_kd[7] = {0.003f, 0.0025f, 0.0015f, 0.001f, 0.0015f, 0.0025f, 0.003f};
+static float fuzzy_v_kd[7] = {0.0006f, 0.0005f, 0.0003f, 0.0002f, 0.0003f, 0.0005f, 0.0006f};
 static float fuzzy_r_kp[7] = {0.2f, 0.08f, 0.05f, 0.03f, 0.05f, 0.08f, 0.2f};
 static float fuzzy_r_ki[7] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 static float fuzzy_r_kd[7] = {0.001f, 0.001f, 0.001f, 0.001f, 0.001f, 0.001f, 0.001f};
@@ -114,32 +126,27 @@ static uint8_t get_latest_attitude_snapshot(AttitudeSnapshot *snapshot)
   return 1U;
 }
 
-static void clear_controllers(void)
+static void initialize_controllers(void)
 {
-  PID_Clear(&pid_v);
-  PID_Clear(&pid_h);
-  PID_Clear(&pid_r);
-  PID_Clear(&pid_v_omega);
-  FuzzyPID_Clear(&fuzzy_v_omega);
-  FuzzyPID_Clear(&fuzzy_h_omega);
-  FuzzyPID_Clear(&fuzzy_r_omega);
-}
+  /* Upstream Clear only resets sums/outputs; clear full PID/filter histories
+   * here so a new arm/launch cannot reuse state from the previous attempt. */
+  memset(&pid_v, 0, sizeof(pid_v));
+  memset(&pid_h, 0, sizeof(pid_h));
+  memset(&pid_r, 0, sizeof(pid_r));
+  memset(&pid_v_omega, 0, sizeof(pid_v_omega));
+  memset(&fuzzy_v_omega, 0, sizeof(fuzzy_v_omega));
+  memset(&fuzzy_h_omega, 0, sizeof(fuzzy_h_omega));
+  memset(&fuzzy_r_omega, 0, sizeof(fuzzy_r_omega));
 
-uint8_t BitOpenControl_Init(BitOpenControl *control)
-{
-  if (!control) return 0U;
-  memset(control, 0, sizeof(*control));
-  memset(&control_log, 0, sizeof(control_log));
-  memset(&attitude_now, 0, sizeof(attitude_now));
-  memset(snapshots, 0, sizeof(snapshots));
-  snapshot_head = 0U;
-  snapshot_count = 0U;
-
-  /* PID 采样周期沿用开源代码的 1 ms；主循环真实频率仍须另行测量和整定。 */
+  /* 保留原增益/截止参数；每次有效控制更新显式传入实测控制步长。 */
   PID_Init(&pid_v, 0.25f, 0.0f, 0.001f, 0.0f, 1.0f, 10.0f, 50.0f, 100.0f);
   PID_Init(&pid_h, 0.15f, 0.0f, 0.001f, 0.0f, 1.0f, 10.0f, 50.0f, 100.0f);
   PID_Init(&pid_r, 0.10f, 0.0f, 0.001f, 0.0f, 0.2f, 7.0f, 50.0f, 100.0f);
   PID_Init(&pid_v_omega, 0.0f, 0.0f, 0.001f, 0.0f, 1.0f, 10.0f, 50.0f, 100.0f);
+  Filter_Lowpass_Init(RATE_GYRO_LPF_PARAM, &gyro_feedback_lpf[0]);
+  Filter_Lowpass_Init(RATE_GYRO_LPF_PARAM, &gyro_feedback_lpf[1]);
+  Filter_Lowpass_Init(RATE_GYRO_LPF_PARAM, &gyro_feedback_lpf[2]);
+  gyro_feedback_dps[0] = gyro_feedback_dps[1] = gyro_feedback_dps[2] = 0.0f;
 
   fuzzy_h_range.left = -0.5f;
   fuzzy_h_range.right = 0.5f;
@@ -159,6 +166,18 @@ uint8_t BitOpenControl_Init(BitOpenControl *control)
                 &fuzzy_v_change_range, 0.0f, 1.0f, 5.0f, 50.0f, 100.0f);
   FuzzyPID_Init(&fuzzy_r_omega, fuzzy_r_kp, fuzzy_r_ki, fuzzy_r_kd, &fuzzy_r_range,
                 &fuzzy_r_change_range, 0.0f, 1.0f, 3.0f, 50.0f, 100.0f);
+}
+
+uint8_t BitOpenControl_Init(BitOpenControl *control)
+{
+  if (!control) return 0U;
+  memset(control, 0, sizeof(*control));
+  memset(&control_log, 0, sizeof(control_log));
+  memset(&attitude_now, 0, sizeof(attitude_now));
+  memset(snapshots, 0, sizeof(snapshots));
+  snapshot_head = 0U;
+  snapshot_count = 0U;
+  initialize_controllers();
   wing_init_decode_function();
 
   control->phase = BIT_OPEN_PHASE_GUARD;
@@ -187,7 +206,7 @@ void BitOpenControl_Reset(BitOpenControl *control)
   memset(snapshots, 0, sizeof(snapshots));
   snapshot_head = 0U;
   snapshot_count = 0U;
-  clear_controllers();
+  initialize_controllers();
 }
 
 void BitOpenControl_GetLogData(const BitOpenControl *control, BitOpenControlLog *data)
@@ -220,7 +239,7 @@ void BitOpenControl_ObservePrelaunch(BitOpenControl *control, const IMU_Sample *
 }
 
 uint8_t BitOpenControl_Update(BitOpenControl *control, const IMU_Sample *sample,
-                              uint32_t elapsed_ms, uint8_t weightless,
+                              uint32_t elapsed_ms, float control_dt_s, uint8_t weightless,
                               float fin_rad[SERVO_COUNT])
 {
   float alpha_yaw;
@@ -230,6 +249,7 @@ uint8_t BitOpenControl_Update(BitOpenControl *control, const IMU_Sample *sample,
   uint8_t i;
 
   if (!control || !sample || !fin_rad || !control->initialized) return 0U;
+  if (!FlightMath_IsFinite(control_dt_s) || control_dt_s <= 0.0f) return 0U;
   if (!FlightMath_IsFinite(sample->gyro_rps.x) || !FlightMath_IsFinite(sample->gyro_rps.y) ||
       !FlightMath_IsFinite(sample->gyro_rps.z) || !FlightMath_IsFinite(sample->accel_mps2.x) ||
       !FlightMath_IsFinite(sample->accel_mps2.y) || !FlightMath_IsFinite(sample->accel_mps2.z) ||
@@ -265,6 +285,14 @@ uint8_t BitOpenControl_Update(BitOpenControl *control, const IMU_Sample *sample,
   }
   control->phase = (elapsed_ms <= 500U) ? BIT_OPEN_PHASE_STAGE1 : BIT_OPEN_PHASE_STAGE2;
 
+  /* 仅滤波送速率环的机体系陀螺反馈副本；姿态更新/外环仍用原始样本。 */
+  gyro_feedback_dps[0] = Filter_Lowpass(sample->gyro_rps.x * BIT_RAD_TO_DEG,
+                                        &gyro_feedback_lpf[0], control_dt_s);
+  gyro_feedback_dps[1] = Filter_Lowpass(sample->gyro_rps.y * BIT_RAD_TO_DEG,
+                                        &gyro_feedback_lpf[1], control_dt_s);
+  gyro_feedback_dps[2] = Filter_Lowpass(sample->gyro_rps.z * BIT_RAD_TO_DEG,
+                                        &gyro_feedback_lpf[2], control_dt_s);
+
   /*
    * 外环误差明确采用“目标角度 - 串口同源实际角度”。内环陀螺轴在小角度
    * 下与同源姿态四元数的 X/Y/Z 旋转分量对应：Roll=X、Pitch=Y、Yaw=Z。
@@ -272,25 +300,27 @@ uint8_t BitOpenControl_Update(BitOpenControl *control, const IMU_Sample *sample,
   PID_SetRef(&pid_h, control->initial_horizontal_deg);
   PID_SetFdb(&pid_h, control->initial_horizontal_deg -
                          wrap_angle_deg(control->initial_horizontal_deg - attitude_now.yaw_deg));
-  FuzzyPID_SetRef(&fuzzy_h_omega, PID_Calc(&pid_h));
-  FuzzyPID_SetFdb(&fuzzy_h_omega, sample->gyro_rps.z * BIT_RAD_TO_DEG);
-  alpha_yaw = FuzzyPID_Calc(&fuzzy_h_omega);
+  FuzzyPID_SetRef(&fuzzy_h_omega, PID_Calc(&pid_h, control_dt_s));
+  FuzzyPID_SetFdb(&fuzzy_h_omega, gyro_feedback_dps[2]);
+  alpha_yaw = FuzzyPID_Calc(&fuzzy_h_omega, control_dt_s);
 
   PID_SetRef(&pid_r, control->target_roll_deg);
   PID_SetFdb(&pid_r, control->target_roll_deg -
                          wrap_angle_deg(control->target_roll_deg - attitude_now.roll_deg));
-  FuzzyPID_SetRef(&fuzzy_r_omega, PID_Calc(&pid_r));
-  FuzzyPID_SetFdb(&fuzzy_r_omega, sample->gyro_rps.x * BIT_RAD_TO_DEG);
-  alpha_roll = FuzzyPID_Calc(&fuzzy_r_omega);
+  FuzzyPID_SetRef(&fuzzy_r_omega, PID_Calc(&pid_r, control_dt_s));
+  FuzzyPID_SetFdb(&fuzzy_r_omega, gyro_feedback_dps[0]);
+  alpha_roll = FuzzyPID_Calc(&fuzzy_r_omega, control_dt_s);
 
   if (control->phase == BIT_OPEN_PHASE_STAGE1)
   {
     PID_SetRef(&pid_v, control->initial_vertical_deg);
     PID_SetFdb(&pid_v, control->initial_vertical_deg -
                            wrap_angle_deg(control->initial_vertical_deg - attitude_now.pitch_deg));
-    FuzzyPID_SetRef(&fuzzy_v_omega, PID_Calc(&pid_v));
-    FuzzyPID_SetFdb(&fuzzy_v_omega, sample->gyro_rps.y * BIT_RAD_TO_DEG);
-    alpha_pitch = FuzzyPID_Calc(&fuzzy_v_omega);
+    FuzzyPID_SetRef(&fuzzy_v_omega, PID_Calc(&pid_v, control_dt_s));
+    FuzzyPID_SetFdb(&fuzzy_v_omega, gyro_feedback_dps[1]);
+    alpha_pitch = FuzzyPID_Calc(&fuzzy_v_omega, control_dt_s);
+    control_log.pid_dt_s = fuzzy_v_omega.dt;
+    if (pid_v.dt != control_dt_s) return 0U;
     control_log.kp[1] = fuzzy_v_omega.kp;
   }
   else
@@ -299,10 +329,15 @@ uint8_t BitOpenControl_Update(BitOpenControl *control, const IMU_Sample *sample,
     PID_Clear(&pid_v);
     FuzzyPID_Clear(&fuzzy_v_omega);
     PID_SetRef(&pid_v_omega, 0.0f);
-    PID_SetFdb(&pid_v_omega, sample->gyro_rps.y * BIT_RAD_TO_DEG);
-    alpha_pitch = PID_Calc(&pid_v_omega);
+    PID_SetFdb(&pid_v_omega, gyro_feedback_dps[1]);
+    alpha_pitch = PID_Calc(&pid_v_omega, control_dt_s);
+    control_log.pid_dt_s = pid_v_omega.dt;
     control_log.kp[1] = pid_v_omega.kp;
   }
+
+  /* 本阶段实际运行的 PID 必须共用本次步长；任何环不一致都拒绝本次更新。 */
+  if (control_log.pid_dt_s != control_dt_s || pid_h.dt != control_dt_s || pid_r.dt != control_dt_s ||
+      fuzzy_h_omega.dt != control_dt_s || fuzzy_r_omega.dt != control_dt_s) return 0U;
 
   control_log.error_deg[0] = wrap_angle_deg(control->target_roll_deg - attitude_now.roll_deg);
   control_log.error_deg[1] = wrap_angle_deg(control->initial_vertical_deg - attitude_now.pitch_deg);

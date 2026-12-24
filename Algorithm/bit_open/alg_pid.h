@@ -117,8 +117,8 @@ extern "C"
 	void PID_Init(PID_TypeDef *pid, float kp, float ki, float kd, float kf,
 	          float sum_max, float output_max, float kd_cutoff_frq, float kf_cutoff_frq);
     void PID_Clear(PID_TypeDef *pid);
-    /* 读取 pid 内 ref/fdb 并计算限幅后的控制输出。 */
-    float PID_Calc(PID_TypeDef *pid);
+    /* 各 Calc 接口的 dt_s 是本次控制更新间隔（秒），与 IMU 样本周期独立。 */
+    float PID_Calc(PID_TypeDef *pid, float dt_s);
     void PID_SetRef(PID_TypeDef *pid, float ref);
     void PID_SetFdb(PID_TypeDef *pid, float fdb);
 
@@ -128,7 +128,7 @@ extern "C"
                    Interval *error_range, Interval *error_change_range,
 				   float kf, float sum_max, float output_max, float d_cutoff_frq, float kf_cutoff_frq);
 	void FuzzyPID_Clear(FuzzyPID_TypeDef *fuzzy_pid);
-    float FuzzyPID_Calc(FuzzyPID_TypeDef *fuzzy_pid);
+    float FuzzyPID_Calc(FuzzyPID_TypeDef *fuzzy_pid, float dt_s);
     void FuzzyPID_SetRef(FuzzyPID_TypeDef *fuzzy_pid, float ref);
     void FuzzyPID_SetFdb(FuzzyPID_TypeDef *fuzzy_pid, float fdb);
     /* 二维推理按规则表取四个相邻等级系数并双线性插值。 */
@@ -138,7 +138,7 @@ extern "C"
                    Interval *error_range,
                    float kf, float sum_max, float output_max, float d_cutoff_frq, float kf_cutoff_frq);
     void FuzzyEPID_Clear(FuzzyPID_TypeDef *fuzzy_epid);
-    float FuzzyEPID_Calc(FuzzyPID_TypeDef *fuzzy_epid);
+    float FuzzyEPID_Calc(FuzzyPID_TypeDef *fuzzy_epid, float dt_s);
     void FuzzyEPID_SetRef(FuzzyPID_TypeDef *fuzzy_epid, float ref);
     void FuzzyEPID_SetFdb(FuzzyPID_TypeDef *fuzzy_epid, float fdb);
     /* 一维推理在误差对应的两个相邻等级系数之间线性插值。 */

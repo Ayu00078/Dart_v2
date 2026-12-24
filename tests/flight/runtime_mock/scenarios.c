@@ -20,10 +20,11 @@
 TIM_HandleTypeDef htim2={TIM2},htim3,htim4;
 UART_HandleTypeDef huart2={USART2},huart6={USART6};
 SPI_HandleTypeDef hspi1;
+HostDwt host_dwt;
 static IMU_Status imu;
 static uint32_t tick,beep_at[16];
 static unsigned beeps[16],nb,starts,stops,fail_start,fail_stop;
-static int button,rx_fail,rx_calls,tx_busy,fixture,imu_started;
+static int button,rx_fail,rx_calls,tx_busy,invalid_config,imu_started;
 static char wire[65536];
 static size_t used;
 static jmp_buf escape;
@@ -77,8 +78,14 @@ void BitOpenControl_Reset(BitOpenControl *c) {}
 void BitOpenControl_GetLogData(const BitOpenControl *c,BitOpenControlLog *d) { memset(d,0,sizeof(*d)); }
 void BitOpenControl_ObservePrelaunch(BitOpenControl *c,const IMU_Sample *s) {}
 uint8_t BitOpenControl_Update(BitOpenControl *c,const IMU_Sample *s,
-                             uint32_t ms,uint8_t w,float f[4]) { assert(0); return 0; }
-static void load(FlightConfig *cfg) { FlightConfig_LoadExample(cfg); if(fixture) cfg->calibrated=1; }
+                             uint32_t ms,float dt,uint8_t w,float f[4])
+{ (void)c;(void)s;(void)ms;(void)dt;(void)w;(void)f; assert(0); return 0; }
+static void load(FlightConfig *cfg)
+{
+  FlightConfig_LoadExample(cfg);
+  /* 默认用生产配置；只有 invalid_config 场景显式清除标定标志。 */
+  if(invalid_config) cfg->calibrated=0U;
+}
 #define FlightConfig_LoadExample load
 /* 主机白盒测试直接编译模块；中断入口、串口和状态机均使用生产代码。 */
 #include "console.c"
@@ -180,8 +187,8 @@ int main(int argc,char **argv)
 #ifdef _WIN32
   _setmode(_fileno(stdout),_O_BINARY);
 #endif
-  fixture=mode[0]!='d' || !strncmp(mode,"di",2);
-  /* d 前缀表示未标定诊断台架；pN 逐级验证初始化失败时资源清理。 */
+  invalid_config=!strncmp(mode,"uncalibrated",12);
+  /* pN 逐级验证初始化失败；uncalibrated 场景显式构造无效配置。 */
   if(mode[0]=='p') { fail_start=mode[1]-'0'; fail_stop=2; if(fail_start==6) rx_fail=1; }
   start();
   if(fail_start>=7) {
@@ -196,10 +203,10 @@ int main(int argc,char **argv)
     command("status"); assert(strstr(wire,"error:1") && strstr(wire,"stop:FAILED")); return 0;
   }
   assert(imu_started==1);
-  if(!strcmp(mode,"dfault") || !strcmp(mode,"fault")) {
+  if(!strcmp(mode,"fault")) {
     fail_stop=1; imu.state=IMU_STATE_ERROR; Flight_Run(tick); Power_UpdateBuzzer(tick);
-    assert(!beeps[4] && stops==(fixture?4:0)); command("status");
-    assert(strstr(wire,"state:7 error:2") && strstr(wire,fixture?"stop:FAILED":"stop:NA")); return 0;
+    assert(!beeps[4] && stops==4); command("status");
+    assert(strstr(wire,"state:7 error:2") && strstr(wire,"stop:FAILED")); return 0;
   }
   if(!strcmp(mode,"shutdown")) {
     fail_stop=3; tx_busy_flag=1; shutdown(); assert(stops==4); tx_busy_flag=0;
@@ -208,34 +215,46 @@ int main(int argc,char **argv)
   imu.state=IMU_STATE_CALIBRATING; Flight_Run(900); Power_UpdateBuzzer(900);
   assert(flight_state==1 && !beeps[4]);
   imu.state=IMU_STATE_RUNNING; tick=UINT32_MAX-1000; Flight_Run(tick); assert(flight_state==2);
-  if(!strcmp(mode,"dstatus")) {
-    /* 未标定配置可以查询状态，但舵机 PWM 不得启动。 */
-    command("status"); fprintf(stderr,"%sstarts=%u\n",wire,starts);
-    assert(strstr(wire,"CONFIG_UNCALIBRATED") && !starts); return 0;
+  if(!strcmp(mode,"status")) {
+    /* 生产默认配置已标定：四路 PWM 启动，状态报告 CALIBRATED。 */
+    command("status");
+    assert(strstr(wire,"config:CALIBRATED") && starts==4); return 0;
   }
-  if(!strcmp(mode,"dmanual")) {
+  if(!strcmp(mode,"manual")) {
     command("5");
-    assert(!strcmp(wire,"error\r\n") && flight_state==FLIGHT_STATE_BENCH && !arm_beep_active && !starts);
+    assert(!strcmp(wire,"ok\r\n") && flight_state==FLIGHT_STATE_WAIT_LAUNCH && arm_beep_active && starts==4);
     return 0;
   }
-  if(!strcmp(mode,"dbench")) {
-    /* 使用合法位置名和中位值，避免把旧数字语法被拒绝误判为未标定保护生效。 */
+  if(!strcmp(mode,"bench_pulses")) {
+    /* 四个合法位置命令在默认 BENCH 状态均接受，不会重复启动 PWM。 */
     static const char *const commands[]={"RU 1620", "LU 1620", "LD 1620", "RD 1620"};
     for(i=0;i<sizeof(commands)/sizeof(commands[0]);i++) {
       command(commands[i]);
-      assert(!strcmp(wire,"error\r\n") && flight_state==FLIGHT_STATE_BENCH);
-      assert(!starts && !arm_beep_active);
+      assert(!strcmp(wire,"ok\r\n") && flight_state==FLIGHT_STATE_BENCH);
+      assert(starts==4 && !arm_beep_active);
     }
     return 0;
   }
-  if(!strcmp(mode,"dauto") || !strcmp(mode,"auto") || !strcmp(mode,"cancel")) {
-    /* 自动布防必须等满延迟；取消路径不能误转入已布防状态。 */
+  if(!strcmp(mode,"uncalibrated")) {
+    /* 无效配置由本场景显式构造；手动、台架和自动布防均应被门控拒绝。 */
+    command("status");
+    assert(strstr(wire,"CONFIG_UNCALIBRATED") && !starts);
+    command("5");
+    assert(!strcmp(wire,"error\r\n") && flight_state==FLIGHT_STATE_BENCH);
+    command("RU 1620");
+    assert(!strcmp(wire,"error\r\n") && !starts);
+    tick+=3000; Flight_Run(tick);
+    assert(auto_arm_attempted && flight_state==FLIGHT_STATE_BENCH && !starts);
+    return 0;
+  }
+  if(!strcmp(mode,"auto") || !strcmp(mode,"cancel")) {
+    /* 默认标定配置等满自动布防延迟后进入 F3；取消路径留在 BENCH。 */
     tick+=2999; Flight_Run(tick); assert(!auto_arm_attempted && flight_state==2);
     if(mode[0]=='c') command("disarm");
     tick++; Flight_Run(tick); Flight_Run(tick); Flight_Run(tick+1);
     assert(auto_arm_attempted);
-    assert(flight_state==(mode[0]=='a'?3:2));
-    for(i=0;i<4;i++) { Power_UpdateBuzzer(tick+i*150); assert(beeps[5+i]==(mode[0]=='a' && !(i%2)?40:0)); }
+    assert(flight_state==(!strcmp(mode,"auto")?FLIGHT_STATE_WAIT_LAUNCH:FLIGHT_STATE_BENCH));
+    for(i=0;i<4;i++) { Power_UpdateBuzzer(tick+i*150); assert(beeps[5+i]==(!strcmp(mode,"auto") && !(i%2)?40:0)); }
     return 0;
   }
   if(!strcmp(mode,"rx")) {
@@ -291,7 +310,7 @@ int main(int argc,char **argv)
     fwrite(wire,1,used,stdout); Flight_Run(tick); export_csv(); fwrite(wire,1,used,stdout); return 0;
   }
   if(!strcmp(mode,"map")) {
-    /* 发送四个方位命令并在 PWM 帧边界应用，核对命令、内部槽位与 CSV 顺序。 */
+    /* 四个不同的脉宽同时检查定时器通道和日志槽位，避免日志正确但引脚写反。 */
     uint16_t pulse[SERVO_COUNT];
     FlightLogRecord record={0}; char csv[256]; uint16_t csv_length;
     flight_state=FLIGHT_STATE_BENCH;
@@ -304,6 +323,10 @@ int main(int argc,char **argv)
     HAL_TIM_PeriodElapsedCallback(&htim2); HAL_TIM_PeriodElapsedCallback(&htim2);
     command("RD 1664"); assert(!strcmp(wire,"ok\r\n"));
     HAL_TIM_PeriodElapsedCallback(&htim2); HAL_TIM_PeriodElapsedCallback(&htim2);
+    assert(htim3.compare[TIM_CHANNEL_1]==1642U); /* RU: PA6 */
+    assert(htim2.compare[TIM_CHANNEL_2]==1631U); /* LU: PA1 */
+    assert(htim2.compare[TIM_CHANNEL_1]==1653U); /* LD: PA0 */
+    assert(htim3.compare[TIM_CHANNEL_2]==1664U); /* RD: PA7 */
     ServoControl_GetApplied(pulse,0,0);
     assert(pulse[SERVO_RIGHT_UP]==1642U && pulse[SERVO_LEFT_UP]==1631U &&
            pulse[SERVO_LEFT_DOWN]==1653U && pulse[SERVO_RIGHT_DOWN]==1664U);

@@ -20,13 +20,11 @@ int main(void)
   assert(!FlightMath_QuatNormalize(&(FlightQuat){0}));
   assert(!FlightMath_QuatNormalize(&(FlightQuat){NAN,0,0,0}));
   {
-    /* 示例配置默认未标定；只有测试显式构造“已标定”副本才允许验证。 */
+    /* 生产默认配置已标定且有效；下面仍单独验证清除标志后的拒绝行为。 */
     FlightConfig example;
     FlightConfig_LoadExample(&example);
-    assert(!example.calibrated && !FlightConfig_Validate(&example));
+    assert(example.calibrated && FlightConfig_Validate(&example));
     c=example;
- c.calibrated=1U; /* 仅为主机数学测试构造的模拟配置。 */
-    assert(FlightConfig_Validate(&c));
   }
   c.calibrated=0U; assert(!FlightConfig_Validate(&c));
   c.calibrated=1U;

@@ -27,15 +27,15 @@ void FlightConfig_LoadExample(FlightConfig *c)
     c->servo.fin_min_rad[i] = SERVO_FIN_MIN_RAD;
     c->servo.fin_max_rad[i] = SERVO_FIN_MAX_RAD;
   }
-  /* 确认中位和转向并不能证明全行程安全或换算斜率准确。
-   * 因此默认仍拒绝启动 PWM、台架动作和布防。 */
+  /* 用户已确认当前默认装配参数并要求按已标定处理，因此允许输出与布防。
+   * 软件标记有效不代表机械端点、动态舵效或整机飞行已经完成验证。 */
   c->calibrated = 1U;
 }
 
 uint8_t FlightConfig_Validate(const FlightConfig *c)
 {
   uint8_t i;
-  /* 未标定配置在这里被统一挡住，启动 PWM、台架操作和布防共用此门槛。 */
+  /* 标定标志、安装矩阵和舵机映射必须整体有效，才允许启动和控制输出。 */
   if (!c || !c->calibrated || !FlightMath_IsRotationMatrix(c->sensor_to_body)) return 0U;
   for (i = 0U; i < SERVO_COUNT; i++)
   {

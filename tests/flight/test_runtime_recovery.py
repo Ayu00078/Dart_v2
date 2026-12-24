@@ -39,10 +39,12 @@ PREAMBLE = r'''
 #include "openmv_task.h"
 static IMU_Status status;
 static IMU_Sample input;
+HostDwt host_dwt;
 static uint8_t available=1U, fail_update, fail_publish, fail_stop;
 static uint32_t stops,updates,publishes;
 static uint8_t imu_flight;
 static float published[4];
+static float test_dt;
 uint32_t HAL_GetTick(void) { return 0; }
 void Error_Handler(void) { assert(0); }
 void Buzzer_Arm(uint32_t now) {}
@@ -67,9 +69,9 @@ void ServoControl_GetApplied(uint16_t p[4],uint32_t *s,uint32_t *t)
 { unsigned i; for(i=0;i<4;i++)p[i]=(stops&&!fail_stop)?0:1700; if(s)*s=1; if(t)*t=0; }
 void BitOpenControl_ObservePrelaunch(BitOpenControl *c,const IMU_Sample *s) {(void)c;(void)s;}
 uint8_t BitOpenControl_Update(BitOpenControl *c,const IMU_Sample *s,
-                             uint32_t elapsed,uint8_t weightless,float f[4])
+                             uint32_t elapsed,float dt,uint8_t weightless,float f[4])
 {
-  unsigned i; (void)s;(void)elapsed;(void)weightless; updates++;
+  unsigned i; (void)s;(void)elapsed;(void)weightless; updates++; test_dt=dt;
   if(fail_update)return 0;
   for(i=0;i<4;i++) { f[i]=0.1f; c->fin_deg[i]=5.729578f; }
   return 1;
@@ -79,6 +81,8 @@ void BitOpenControl_GetLogData(const BitOpenControl *c,BitOpenControlLog *d)
 '''
 
 SCENARIOS = r'''
+static void run_at(uint32_t t) { host_dwt.CYCCNT = t * 100000U; Flight_Run(t); }
+#define Flight_Run(t) run_at(t)
 static void reset(void)
 {
   /* 每个子场景都从一致的飞行状态、IMU 样本和舵机状态开始。 */
@@ -93,6 +97,7 @@ static void reset(void)
   launch_tick=1000; launch_time_us=1000000;
   log_tick=1000; last_control_tick=1000; last_sample_tick=1000;
   last_imu_sequence=last_log_sequence=0; control_valid=0;
+  control_clock_valid=0; last_control_cycles=0;
   stops=updates=publishes=0; available=1; fail_update=fail_publish=fail_stop=0; imu_flight=1;
 }
 int main(void)
@@ -129,6 +134,7 @@ int main(void)
   assert((r.state_flags&7)==FLIGHT_STATE_FINISHED && r.time_us==1001000);
   Flight_Run(1501); assert(FlightLog_IsFrozen());
   reset(); Flight_Run(1005); assert(publishes==1 && control_valid);
+  assert(fabsf(test_dt-0.005f)<1e-6f);
   status.state=IMU_STATE_ERROR; status.error=9;
   for(t=1010;t<=1500;t+=5) Flight_Run(t);
   assert(stops==0 && publishes==1 && flight_state==FLIGHT_STATE_FLIGHT);
@@ -139,6 +145,7 @@ int main(void)
   assert(r.control_dt_100us==0 && r.fin_deg_x10[SERVO_RIGHT_UP]==57);
   status.state=IMU_STATE_RUNNING; status.error=BMI088_OK; input.sequence++;
   Flight_Run(1505); assert(publishes==2 && stops==0 && control_valid);
+  assert(fabsf(test_dt-0.5f)<1e-6f);
   fail_update=1; input.sequence++; Flight_Run(1510);
   assert(stops==0 && publishes==2 && flight_error==FLIGHT_ERROR_MATH);
   fail_update=0; fail_publish=1; input.sequence++; Flight_Run(1515);
@@ -159,6 +166,7 @@ int main(void)
   /* 调度延迟导致一次控制周期跳过时，新的有效样本仍可恢复正常控制。 */
   reset(); Flight_Run(1025); assert(stops==0 && publishes==0);
   input.sequence++; Flight_Run(1030); assert(publishes==1);
+  assert(fabsf(test_dt-0.005f)<1e-6f);
   /* PWM 停止失败时延迟冻结，给诊断日志留下完整的结束尾段。 */
   reset(); fail_stop=1; Flight_Run(5000);
   assert(!FlightLog_IsFrozen() && flight_state==FLIGHT_STATE_FINISHED);

@@ -23,12 +23,11 @@ extern "C"
 /* N 级 IIR 低通允许的最大阶数；阶数越高滚降越陡、状态内存越多。 */
 #define FILTER_IIR_MAX_ORDER 8
 
-    /* 一阶低通滤波器：记录截止参数、时间戳、估算采样率和递推输出。 */
+    /* 一阶低通滤波器：用调用方提供的控制步长计算系数和采样率。 */
     typedef struct
     {
         float cut_off_frq;
         float filt_para;
-        float last_tick;
         float calc_frq;
 
         float filted_val;
@@ -73,9 +72,9 @@ extern "C"
         float state[FILTER_IIR_MAX_ORDER]; // 各级上次输出状态。
     } Filter_IIRLowpassN_TypeDef;
 
-/* param 按当前移植实现的 cutoff*0.001 公式设置；时钟差用于统计更新频率。 */
+    /* 保留移植库的 cutoff 参数定义，dt_s 单位为秒。 */
     void Filter_Lowpass_Init(float param, Filter_Lowpass_TypeDef *lpf);
-    float Filter_Lowpass(float val, Filter_Lowpass_TypeDef *lpf);
+    float Filter_Lowpass(float val, Filter_Lowpass_TypeDef *lpf, float dt_s);
     void Filter_Aver_Init(Filter_Window_TypeDef *filt, uint8_t length);
     float Filter_Aver(float val, Filter_Window_TypeDef *filt);
     float Filter_Bessel(float val, Filter_Bessel_TypeDef *filt);

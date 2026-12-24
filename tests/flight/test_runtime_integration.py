@@ -49,7 +49,7 @@ class Integration(unittest.TestCase):
 
     def test_boot_and_stop(self):
         """覆盖启动成功/各阶段失败、自动布防、故障、关机与安全停止。"""
-        for mode in ('dstatus dmanual dbench dauto auto cancel dfault fault shutdown '
+        for mode in ('status manual bench_pulses uncalibrated auto cancel fault shutdown '
                      'p1 p2 p3 p4 p5 p6 p7 p8 p9 overload history').split():
             with self.subTest(mode=mode):
                 self.run_case(mode)

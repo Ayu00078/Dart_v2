@@ -7,9 +7,9 @@
 /* 从镖头往镖尾看。枚举值同时是混控和 DLG2 的固定槽位，禁止按名称排序。 */
 typedef enum
 {
-  SERVO_RIGHT_UP = 0, /* RU: PA0, TIM2_CH1 */
+  SERVO_RIGHT_UP = 0, /* RU: PA6, TIM3_CH1 */
   SERVO_LEFT_UP,      /* LU: PA1, TIM2_CH2 */
-  SERVO_LEFT_DOWN,    /* LD: PA6, TIM3_CH1 */
+  SERVO_LEFT_DOWN,    /* LD: PA0, TIM2_CH1 */
   SERVO_RIGHT_DOWN,   /* RD: PA7, TIM3_CH2 */
   SERVO_COUNT
 } ServoPosition;

@@ -30,14 +30,7 @@
 
 ## 舵机物理映射
 
-观察方向为从镖头朝镖尾看。位置枚举/日志槽位按兼容顺序固定为 RU=0、LU=1、LD=2、RD=3；硬件输出映射如下：
-
-| 位置 | 引脚 | 输出 |
-| --- | --- | --- |
-| LU 左上 | PA1 | TIM2_CH2 |
-| RU 右上 | PA0 | TIM2_CH1 |
-| LD 左下 | PA6 | TIM3_CH1 |
-| RD 右下 | PA7 | TIM3_CH2 |
+从镖头朝镖尾看，位置枚举/日志槽位固定为 RU=0、LU=1、LD=2、RD=3。引脚见[舵机位置](../../README.md#舵机位置)。`Algorithm/bit_open/wing.c` 按位置混控，飞行输出和 BENCH 命令共用 `Module/servo_control.c` 的 `WriteFrame` 写入定时器通道。
 
 源文件可在命名数组中按枚举索引访问；不得为了视觉排序修改枚举值或 DLG2/CSV 既有槽位。新命令和 CSV 列使用位置名，旧 CSV 输入由主机映射为上述既有槽位。
 
@@ -52,7 +45,7 @@ main.c
    └─ Algorithm: bit_open_control adapter -> Algorithm/bit_open dependencies
 ```
 
-`OPENMV_ENABLE=0U`，因此不运行 OpenMV 握手/接收任务；USART6 外设初始化和驱动实现保留。默认 `FlightConfig_LoadExample` 的 `calibrated=0`，舵机启动和布防门控都拒绝示例参数。此软件条件不是实机标定。
+`OPENMV_ENABLE=0U`，因此不运行 OpenMV 握手/接收任务；USART6 外设初始化和驱动实现保留。默认 `FlightConfig_LoadExample` 的 `calibrated=1`，通过配置校验后启动 PWM 并允许布防；该软件标记按用户确认设置，不等同于整机硬件验收。
 
 ## 工具与运行对象
 

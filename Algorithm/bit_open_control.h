@@ -21,6 +21,7 @@ typedef struct
   float error_deg[3];
   float output[3];
   float kp[3];
+  float pid_dt_s;
 } BitOpenControlLog;
 typedef struct
 {
@@ -41,8 +42,9 @@ uint8_t BitOpenControl_Init(BitOpenControl *control);
 void BitOpenControl_Reset(BitOpenControl *control);
 /* 等待发射时只更新 INS/弹道方向估计，并低频保存可回滚快照，不驱动舵机。 */
 void BitOpenControl_ObservePrelaunch(BitOpenControl *control, const IMU_Sample *sample);
-/* elapsed_ms 从发射确认起算。成功时输出整帧弧度值，失败时调用方不得发布。 */
+/* elapsed_ms 从发射确认起算；control_dt_s 是相邻有效控制更新的实测间隔，
+ * 不得复用 sample->dt_s。成功时输出整帧弧度值，失败时调用方不得发布。 */
 uint8_t BitOpenControl_Update(BitOpenControl *control, const IMU_Sample *sample, uint32_t elapsed_ms,
-                              uint8_t weightless, float fin_rad[SERVO_COUNT]);
+                              float control_dt_s, uint8_t weightless, float fin_rad[SERVO_COUNT]);
 void BitOpenControl_GetLogData(const BitOpenControl *control, BitOpenControlLog *data);
 #endif

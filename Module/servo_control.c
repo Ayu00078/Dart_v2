@@ -17,9 +17,9 @@ static ServoConfig servo_config;
 static void WriteFrame(void)
 {
   /* 数组索引沿用日志兼容顺序 RU/LU/LD/RD；物理 PWM 通道在此明确映射。 */
-  __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, queued[SERVO_RIGHT_UP]);
+  __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, queued[SERVO_LEFT_DOWN]);
   __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, queued[SERVO_LEFT_UP]);
-  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, queued[SERVO_LEFT_DOWN]);
+  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, queued[SERVO_RIGHT_UP]);
   __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_2, queued[SERVO_RIGHT_DOWN]);
 }
 

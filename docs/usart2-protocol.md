@@ -1,6 +1,6 @@
 # USART2 通信协议
 
-本文记录 `Dart_v2` 当前固件与主机之间的文本命令、调试输出和日志格式。实现入口为 `App/flight_command.c`、`Service/console.c`、`Service/telemetry.c` 和 `Service/log_export.c`。默认示例仍为未标定配置；软件协议说明不代表舵机动作或飞行控制已通过硬件验证。风险及验证缺口见[风险清单](context/RISKS.md)。
+本文记录 `Dart_v2` 当前固件与主机之间的文本命令、调试输出和日志格式。实现入口为 `App/flight_command.c`、`Service/console.c`、`Service/telemetry.c` 和 `Service/log_export.c`。默认配置按用户确认标记为已标定并通过软件门控；该状态不代表舵机动作或飞行控制已通过硬件验收。风险及验证缺口见[风险清单](context/RISKS.md)。
 
 ## 物理层与行协议
 
@@ -8,7 +8,7 @@
 - 文本命令为 ASCII，以 CRLF (`0D 0A`) 结束。文本回应和周期调试行也使用 CRLF。`log read` 返回原始二进制帧，不得按文本行解析。
 - 命令正文最多 95 字节。接收错误会丢弃当前损坏行直到 CRLF；重新挂接接收失败时主循环至少间隔 10 ms 重试。
 - TX 使用一个异步缓冲区，没有消息队列；缓冲区忙时回应可能丢失。主机应逐条发送并等待响应，不要在无确认时盲目重发非幂等命令。
-- 默认配置不启动四路舵机 PWM，不允许 BENCH 动作或布防。
+- 默认配置有效时启动四路舵机 PWM，允许 BENCH 动作和布防；无效配置仍拒绝这些操作。
 
 ## 周期调试输出
 
@@ -34,7 +34,7 @@ ms:<u32> F:<u> I:<u> e:<u> R:<i> P:<i> Y:<i> Xdeg:<signed-decimal-1> Ydeg:<signe
 | --- | --- |
 | `1` | 切换周期调试输出，回复 `DEBUG OFF` 或 `DEBUG ON` |
 | `status` | 返回 `state:<F> error:<code> config:<state> stop:<state>`。配置为 `CALIBRATED` 或 `CONFIG_UNCALIBRATED`；stop 为 `NA`、`PENDING`、`OK` 或 `FAILED`，只反映固件/HAL 状态 |
-| `5` | 请求布防；必须通过配置、IMU、PWM 和日志门控。默认未标定配置会拒绝 |
+| `5` | 请求布防；必须通过配置、IMU、PWM 和日志门控。当前默认配置有效，但 IMU 或其他门控失败时仍会拒绝 |
 | `disarm` | 取消本次自动尝试；等待发射时回 BENCH；发射保护或飞行中进入结束流程并请求停 PWM |
 | `battery` | 允许的状态下异步读取电池电压，回应形如 `Battery:7.40V` 或 `Battery ADC error`；飞行/发射保护状态拒绝 |
 | `LU <us>` | 设置左上单路 BENCH 脉宽 |
@@ -48,7 +48,7 @@ ms:<u32> F:<u> I:<u> e:<u> R:<i> P:<i> Y:<i> Xdeg:<signed-decimal-1> Ydeg:<signe
 | `log cancel` | 取消二进制/CSV 导出 |
 | `log clear` | BENCH/FINISHED 且日志冻结、未导出时清空记录 |
 
-台架位置从镖头朝镖尾观察：LU 为 PA1/TIM2_CH2，RU 为 PA0/TIM2_CH1，LD 为 PA6/TIM3_CH1，RD 为 PA7/TIM3_CH2。`<us>` 为四位十进制微秒值，软件范围 1420–1820 μs，并受各路配置角度限制；默认配置不允许输出。旧 `1 <us>` 至 `4 <us>` 数字通道语法被拒绝。
+台架位置从镖头朝镖尾观察，引脚及定时器通道见[舵机位置](../README.md#舵机位置)。`<us>` 为四位十进制微秒值，软件范围 1420–1820 μs，并受各路配置角度限制；当前默认配置有效，合法 BENCH 命令可输出。旧 `1 <us>` 至 `4 <us>` 数字通道语法被拒绝。
 
 ## CSV 文本日志
 
@@ -59,6 +59,10 @@ i,t_ms,time_us,imu_seq,dt_us,F_flags,error,roll10,vertical10,horizontal10,rollre
 ```
 
 舵机列槽位遵循 RU、LU、LD、RD，与固件枚举和 DLG2 固定布局一致。观察位置的空间排列不决定字段顺序。主机接收历史表头 `fin1_10...fin4_10,p1_us...p4_us` 时按 1=RU、2=LU、3=LD、4=RD 映射为位置名；原始 CSV 内容仍原样保存。
+
+**旧日志注意**：采用修正前映射的固件将 RU 和 LD 两个逻辑槽位写到了相反的物理通道。日志没有固件标识，查看器不会自动互换这两列；分析实际翼面前需核对当时的固件和接线。
+
+`verticalerr10` 记录 Pitch 角度偏差，`verticalout10` 记录 Pitch 控制输出。`phase=2` 时已关闭 Pitch 角度环，前者非零不代表后者必须非零，见[阶段约定](context/DECISIONS.md#d-008)。
 
 `t_ms` 以首条 F4/LAUNCH_GUARD 为零点，触发前数据可为负；`F_flags` 低 3 位为状态码，其余位表示 IMU 有效、陀螺削顶、加速度削顶、采样间隙和已校准。角度/舵角及内部控制量按字段倍率记录，PWM 单位为微秒。PWM 是软件已提交脉宽，不是位置反馈。主机应核对 BEGIN/END 数量和实际记录数；CSV 没有整包 CRC，需完整性校验时使用 DLG2。
 

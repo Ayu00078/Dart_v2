@@ -417,8 +417,13 @@ void Alg_BallisticDir_UpdateFromINS(Alg_BallisticDirTypeDef *dir, const INS_Data
 	/* 只有目标有效且处于发射状态才输出滤波加速度；退出时清空滤波历史。 */
 	if(shooting_fsm.get_target_state == GetTarget && shooting_fsm.shooting_state == SHOOTING)
 	{
-		dir->accel_horizontal_filtered = Filter_Lowpass(dir->accel_horizontal, &dir->acc_lp_horizontal);
-		dir->accel_vertical_filtered = Filter_Lowpass(dir->accel_vertical, &dir->acc_lp_vertical);
+		/* 低通接口与新 PID 共用调用方步长；此遗留弹道模块不参与当前控制路径。 */
+		float filter_dt = (ins->update_dt > 0.0f) ? ins->update_dt : 0.001f;
+		if (!(filter_dt <= 0.02f)) filter_dt = 0.02f;
+		dir->accel_horizontal_filtered =
+			Filter_Lowpass(dir->accel_horizontal, &dir->acc_lp_horizontal, filter_dt);
+		dir->accel_vertical_filtered =
+			Filter_Lowpass(dir->accel_vertical, &dir->acc_lp_vertical, filter_dt);
 	}
 	else
 	{
