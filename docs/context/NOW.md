@@ -10,7 +10,9 @@
 
 2026-12-24 已把固定台架验证的 LpfSweep 最终控制链应用到主工程：h/v Kp=0.2、h/v 模糊 Kd 表 ×0.2、X/Y/Z 速率反馈一阶低通 `fc=80`；PID/滤波改用相邻有效控制更新的 DWT 实测步长，布防/复位全量清 PID 与滤波历史。自动布防、发射保护、真实发射流程、状态机、PWM 帧、串口协议和日志布局均未改动。主工程主机测试与 Keil 全量构建通过；其后用户自行烧录并手持飞镖手动挥动触发加速度门槛，采集 213 条日志（`Dart Flight Logs/2026-12-24_17-59-36`）：WAIT→GUARD→FLIGHT→FINISHED、4 s 停波、`error=0`、clips=0 正常，Kp 字段与迁移配置一致，**用户确认舵机趋势方向正确**。日志中首控三轴饱和、Stage1 全行限位、Stage2 pitch 误差到 −45.8°、yaw +35.8°，**用户说明这是因为一直手持并手动挥动飞镖，姿态变化属预期，不视为控制失效或方向问题**；该次仍不是飞行或静噪验收，不能据此宣称可飞。**未做 5 ms/PWM/舵机轴/闭环/飞行验证，禁止飞行。** 详见 [D-009](DECISIONS.md#d-009)、[R-013](RISKS.md#r-013低增益低通控制链仅固定台架静态验证) 及工作区外分析报告 `Dart_v2_test_JitterAnalysis/DART_V2_MAIN_MANUAL_LAUNCH_175936.md`。本次改动与此前已存在的修改已一并提交到本地 Git；`tmp/` 未跟踪文件不在提交内，未推送。
 
-2026-12-24 晚，用户要求“同样的，把主工程也改成 qekf”。已按用户确认完成主工程姿态解算迁移：`Algorithm/attitude.c` 驱动北理工开源 QEKF（`QEKF_Init(...,10,0.01f,1000,1,0.03f)`；保留 1000 样本陀螺零偏校准；当前加速度 Roll/Pitch、Yaw=0 种子；Euler 仍用原固件 Z-Y-X 口径；`lib_time.h` 接 `HAL_GetTick()` 使加速度 IIR 递推；`reset_count`/偏置范围/非有限保护）。**用户选择保留主工程发射阶段门控**：发射前 `flight_mode=0` 融合加速度；检测发射触发后 `flight_mode=1` 仅用陀螺预测，但保留 QEKF 偏置/协方差/IIR 状态；`IMU_SetFlightMode` 不再清零滤波器，结束后恢复融合；未新增外部模长/失重门限。**未改**自动布防、发射保护、真实发射流程、状态机、控制链、舵机、PWM、日志/CSV/DLG2、USART2 命令集；按用户选择**未新增 `version` 命令或日志列**。详见 [D-010](DECISIONS.md#d-010)、[R-014](RISKS.md#r-014-主工程-qekf-姿态仅主机与编译验证)、[软件验证说明](../flight-control-test.md#当前主机检查)。当前仅完成主机测试与 Keil 构建：`test_runtime_*.py` 13 项（含 QEKF 姿态 8 组 + IMU flight_mode 2 场景）、`test_core.c`、`test_servo_stop.c`、viewer 8 项通过；Keil AC5 全量 Rebuild 0 Error/0 Warning，Code=55784 RO=2024 RW=900 ZI=105756，HEX 162943 B / SHA-256 `8ECFF625795C49E38E64E7BA92BF03DD547CD9774C9EC11995C56FC6E27363D2`（`MDK-ARM/keil-qekf-20261224.log`）。**该 QEKF 版本尚未烧录，无主工程 QEKF 实机数据；仍禁止飞行。** 同源 v3 测试工程已回传两份静止日志（见 `Dart_v2_test_JitterAnalysis/HANDLEFLIGHT_V3_STATIC_FIXTURE.md`）：QEKF 静态稳定、无阻断问题，但 fin 步长 RMS 比 v2 固定基线偏高约 +17.5%/+27.8%，静态数据不能验证偏置/动态/Yaw/强机动；不能替代主工程实机验证。
+2026-12-24 晚，用户要求“同样的，把主工程也改成 qekf”。已按用户确认完成主工程姿态解算迁移：`Algorithm/attitude.c` 驱动北理工开源 QEKF（`QEKF_Init(...,10,0.01f,1000,1,0.03f)`；保留 1000 样本陀螺零偏校准；当前加速度 Roll/Pitch、Yaw=0 种子；Euler 仍用原固件 Z-Y-X 口径；`lib_time.h` 接 `HAL_GetTick()` 使加速度 IIR 递推；`reset_count`/偏置范围/非有限保护）。**用户选择保留主工程发射阶段门控**：发射前 `flight_mode=0` 融合加速度；检测发射触发后 `flight_mode=1` 仅用陀螺预测，但保留 QEKF 偏置/协方差/IIR 状态；`IMU_SetFlightMode` 不再清零滤波器，结束后恢复融合；未新增外部模长/失重门限。**未改**自动布防、发射保护、真实发射流程、状态机、控制链、舵机、PWM、日志/CSV/DLG2、USART2 命令集；按用户选择**未新增 `version` 命令或日志列**。详见 [D-010](DECISIONS.md#d-010)、[R-014](RISKS.md#r-014-主工程-qekf-姿态仅主机与编译验证)、[软件验证说明](../flight-control-test.md#当前主机检查)。QEKF 迁移时主机测试 13 项、Keil Code=55784/HEX 162943 B SHA-256 `8ECFF625…73D2`（`keil-qekf-20261224.log`，已被后续低压构建取代）；**该版本尚未烧录，无主工程 QEKF 实机数据；仍禁止飞行。** 同源 v3 测试工程已回传两份静止日志（见 `Dart_v2_test_JitterAnalysis/HANDLEFLIGHT_V3_STATIC_FIXTURE.md`）：QEKF 静态稳定、无阻断问题，但 fin 步长 RMS 比 v2 固定基线偏高约 +17.5%/+27.8%，静态数据不能验证偏置/动态/Yaw/强机动；不能替代主工程实机验证。
+
+2026-12-24 更晚，用户要求修复“主工程没有检查电压是否欠压”，经 `/grill-me` 确认后已实现非飞行阶段低电压保护（[D-011](DECISIONS.md#d-011)）：除 `LAUNCH_GUARD`/`FLIGHT` 外全部状态（含 `WAIT_LAUNCH`/`FINISHED`/`FAULT`）进入监控立即首采、之后每 2 s 用现有 4 样本平均采样；首次成功均值 `<7000 mV` → 单声 150 ms 高音 + 拉高 PB0 并永久锁存；从首次低起 t≈2/4/6 s 都成功且低（4 次低、跨度 ≥6 s）→ 四声（150 ms 高音/150 ms 间隔）；中途 ≥7000 mV 或 ADC 失败清零连续低，可重新累计；四声最多成功一次、单声仅首次低一次；离开监控停采/清计时，回来立即重采。**用户明确选择“只拉高 PB0，其他保持不变”**：不改状态/PWM/舵机/自动布防/发射检测/命令/日志，USB 供电时这些照常运行；手动按键原阻塞 `Power_CutOff()` 保留。当前 `test_runtime_*.py` **15 项**（新增 `test_runtime_low_voltage.py` 9 个状态机模式 + `DartApp_RunOnce` 集成）、viewer 8 项、`test_core.c`、`test_servo_stop.c` 通过；Keil AC5 全量 Rebuild 0 Error/0 Warning，Code=56284 RO=2024 RW=932 ZI=105756，RAM 合计 106688 B，HEX 164346 B / SHA-256 `90CC5B49F5ACF02B9A5ED717AD0676F288A1C12CAA48D28B8C05E198FDFA4411`（日志 `MDK-ARM/keil-lowvoltage-20261224.log`）。**尚未烧录、无电池/ADC/PB0/蜂鸣/板级实测；无新增串口/日志字段；仍禁止飞行。** 风险见 [R-003](RISKS.md#r-003电池电压换算未校准低压软件保护已接入但未板级实测)、[R-015](RISKS.md#r-015-低电压保护仅主机与编译验证)。
 
 ## 舵机命名与验证
 
@@ -25,7 +27,9 @@
 - 机构装配/飞镖板版本、完整标定数据和 OpenMV 实装固件版本待核实。
 - 低 Kp + 低通控制链目前只有 `HandleFlight_v2` 固定台架 40 Hz 静态证据：5 ms 高采样、LPF 相位、Roll 有效增益下降后的闭环、大误差/扰动方向、真实舵机/机械/供电与飞行均未验证。
 - 主工程 QEKF 尚无烧录后的实机数据：X/Y 偏置/动态强机动/Yaw、发射后纯陀螺阶段、1 kHz 采样下耗时/丢样、内部故障恢复及带载/闭环/飞行均未验证；自动布防/发射流程虽未改，但姿态源更换后的实际触发与保护行为仍需日志确认。
+- 低电压保护尚无板级数据：7000 mV 软件阈值依赖未校准的 3.3 V 参考/1:4 分压，不等于实测保护板阈值；PB0 实际拉高/外接电源板切断、蜂鸣单声/四声实际声音、WAIT_LAUNCH/FAULT 巡检时序、ADC 失败/回升边界均待实测。按用户选择，欠压后不停 PWM/不取消布防/发射检测；USB 供电下仍可能继续布防或触发，不能当作防过放/安全停机保护。
 - 本次控制链迁移及此前已存在的修改已保存在本地 Git，未推送；`tmp/` 未跟踪文件未纳入提交。板上烧录固件与本地提交/HEX 的对应关系建议保留记录（日志无版本 ID）。
+- QEKF 迁移已提交到本地 `47faae2`（未推送）；低电压保护改动目前留在工作树，尚未提交/推送。
 
 ## 下一步
 
@@ -33,5 +37,6 @@
 2. 继续核验机构行程、舵效、DWT 实测控制间隔/PWM 波形和闭环小扰动响应；默认配置已标记有效，不得把软件标记当作这些硬件验证的替代证据。
 3. 5 ms 级高采样、PA0/PA1/PA6/PA7 PWM/CCR、舵机轴位置/电流/机械行程与外部姿态测量通过前，不把当前固件升级为实飞版本。
 4. QEKF 已接入主工程（保留 `flight_mode` 发射后纯陀螺门控、无新增 version/日志列）；下一步先在不装镖/不带载/不发射的地面固定台架或按用户计划的手持挥动条件下采集主工程 QEKF 日志，检查触发门控、姿态稳定/动态、误差/限位/停波与 error/flags；再评估是否具备更广测试条件。未取得主工程 QEKF 实机证据前不得飞行。
+5. 低电压保护需在卸载/限流/可立即断电条件下先做板级核对：外部万用表对照 ADC 读数/阈值、PB0 与外部电源板实际断电保持、蜂鸣单声/四声及优先级、WAIT_LAUNCH/FAULT/回退状态采样时序、ADC 失败/回升重计；确认安全后再评估是否满足使用需求。低电压锁存不停止舵机/布防/发射，调试或试验时须额外防止误触发和过放。
 
 操作入口见 [RUNBOOK.md](RUNBOOK.md)，安全边界见 [RISKS.md](RISKS.md)，已确认设计见 [DECISIONS.md](DECISIONS.md)。

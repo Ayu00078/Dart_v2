@@ -8,8 +8,8 @@
 | --- | --- |
 | `Core/Inc/`、`Core/Src/` | STM32 HAL/CubeMX 头文件、外设初始化、中断入口和 `main.c` |
 | `App/` | 应用分派、飞行状态机、命令解析和默认配置 |
-| `Service/` | USART2 控制台、日志记录/格式化/导出、遥测和电源按键服务 |
-| `Module/` | BMI088 驱动、IMU 任务、舵机、蜂鸣器、电池和 OpenMV 设备实现 |
+| `Service/` | USART2 控制台、日志记录/格式化/导出、遥测、电源按键与非飞行阶段低电压巡检/PB0 锁存服务 |
+| `Module/` | BMI088 驱动、IMU 任务、舵机、蜂鸣器（含低电压单声/四声提示）、电池和 OpenMV 设备实现 |
 | `Algorithm/` | 姿态估计数学与开源控制器适配 |
 | `Algorithm/bit_open/` | 北理工移植源文件；QEKF（`alg_qekf.c`、`alg_kf.c`、`lib_filter.c`、`lib_math.c`、`lib_matrix.c`）是当前主工程姿态解算的活动依赖；弹道方向估计/反解仍列入编译但不作为当前控制路径反馈 |
 | `tests/flight/` | 主机核心、运行时故障注入、舵机停止和移植控制测试 |
@@ -27,6 +27,7 @@
 | 舵机逻辑与位置槽位 | `Algorithm/flight_types.h`、`Module/servo_control.c`、`App/flight_config.c` | `Dart_v2.ioc`、`Core/Src/tim.c`、日志顺序和台架命令 |
 | RAM 日志和 CSV/DLG2 | `Service/flight_log*`、`Service/log_export.c` | `tools/flight_viewer/flight_data.py`、CLI 导出器和协议格式 |
 | IMU 与姿态 | `Module/imu_task.c`、`Module/bmi088.c`、`Algorithm/attitude.c`、`Algorithm/bit_open/alg_qekf.c`、`Algorithm/bit_open/lib_time.h` | SPI/EXTI 配置、样本标志、QEKF 默认参数/种子与 IIR 时间接口、`flight_mode` 发射阶段门控和控制器输入 |
+| 低电压巡检、蜂鸣提示与 PB0 锁存 | `Service/power.c/.h`、`Module/buzzer.c/.h`、`Module/battery.c/.h`、`App/dart_app.c` | [D-011](DECISIONS.md#d-011)、[R-003](RISKS.md)、[R-015](RISKS.md)、ADC 4 样本均值/3.3V/1:4 分压、`HAL_GPIO_WritePin(PB0)` 外部电源板、`tests/flight/test_runtime_low_voltage.py` |
 
 ## 舵机物理映射
 

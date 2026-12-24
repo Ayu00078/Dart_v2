@@ -16,10 +16,14 @@
 /* 保留相机驱动及 USART6 外设，默认不启动握手、任务或回调。 */
 #define OPENMV_ENABLE 0U
 
+/* Buzzer 和 ADC 在 DartApp_Init 前已由 CubeMX 初始化；故障循环据此决定能否继续低压巡检/蜂鸣。 */
+static uint8_t app_ready;
+
 /* 上电初始化顺序有意义：蜂鸣器先给出启动反馈，再初始化飞行、串口和 IMU。 */
 void DartApp_Init(void)
 {
   Buzzer_Init();
+  app_ready = 1U;
   Flight_Init();
   Console_Init();
   IMU_Init(&hspi1);
@@ -39,6 +43,12 @@ static void PollPower(void)
   }
 }
 
+static uint8_t LowVoltageMonitoringAllowed(void)
+{
+  FlightStateCode state = Flight_State();
+  return (state != FLIGHT_STATE_LAUNCH_GUARD && state != FLIGHT_STATE_FLIGHT) ? 1U : 0U;
+}
+
 /* 协作式调度：先采样并处理命令，再更新状态，最后处理低频外设和串口输出。 */
 void DartApp_RunOnce(void)
 {
@@ -49,6 +59,7 @@ void DartApp_RunOnce(void)
   now = HAL_GetTick();
   Flight_Run(now);
   FlightCommand_ReportBattery();
+  Power_LowVoltageTask(now, LowVoltageMonitoringAllowed());
 #if OPENMV_ENABLE
   OpenMV_Task();
 #endif
@@ -69,7 +80,20 @@ void DartApp_Fatal(void)
   Flight_Fatal();
   /* 致命错误后仍轮询关机键，避免故障循环中失去手动断电途径。 */
   while (1)
-    PollPower();
+  {
+    uint32_t now = HAL_GetTick();
+    if (app_ready != 0U)
+    {
+      /* FAULT 也是非飞行状态：继续低电压巡检和蜂鸣，不因启动失败前的未初始化外设冒险。 */
+      Power_LowVoltageTask(now, 1U);
+      PollPower();
+      Power_UpdateBuzzer(now);
+    }
+    else
+    {
+      PollPower();
+    }
+  }
 }
 
 /* HAL 回调只分派事件，避免在中断内解析命令或执行阻塞操作。 */

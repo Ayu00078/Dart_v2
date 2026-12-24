@@ -65,7 +65,18 @@ PID、模糊 PID、前馈/微分和反馈低通统一使用**相邻有效控制�
 - **发射阶段门控（用户确认保留）**：`IMU_Task` 在发射前 `flight_mode=0` 传 `gravity_feedback=1` 融合加速度；检测到发射触发后 `flight_mode=1`（发射保护/飞行/失重）传 0，QEKF 仅陀螺预测，但保留偏置/协方差/IIR 状态；`IMU_SetFlightMode` 不再清除积分/重建滤波器，结束后可恢复融合。不新增加速度模长或失重门限，沿用 QEKF 内部零向量/卡方/自适应与 LPF 规则。
 - **时间与保护**：`lib_time.h` 的 `get_time_ms()` 接 `HAL_GetTick()` 使 QEKF 加速度二阶 IIR 递推（PID/反馈 LPF 仍用 DWT dt）；加入 `reset_count`/偏置范围/非有限检查，内部复位或发散时保留上一有效姿态、重播种并返回失败，随后走原 IMU 错误路径。
 - **未改范围**：自动布防、发射检测/保护期/飞行状态机、控制链参数、PID/LPF/DWT 步长、舵机映射/PWM 帧、USART2 命令集与日志/CSV/DLG2 均未因 QEKF 迁移改变；**未新增 `version` 命令或日志列**（日志仍无固件版本串）。
-- **当前验证（仅主机/编译）**：`test_runtime_*.py` **13 项通过**（原 11 + QEKF 姿态 8 组/IMU flight_mode 2 场景）；`test_core.c`、`test_servo_stop.c`、viewer 8 项通过；Keil AC5 全量 Rebuild `0 Error / 0 Warning`，Code=55784 RO=2024 RW=900 ZI=105756（RAM 106656 B），HEX 162943 B / SHA-256 `8ECFF625795C49E38E64E7BA92BF03DD547CD9774C9EC11995C56FC6E27363D2`（日志 `MDK-ARM/keil-qekf-20261224.log`）。**主工程尚未在 QEKF 版本上烧录或做任何板级实测；不得据此飞行。** 证据与边界见[软件验证说明](docs/flight-control-test.md#当前主机检查)。
+- **QEKF 迁移时验证（历史，后续低电压构建已取代）**：`test_runtime_*.py` 13 项、viewer 8 项、core/servo 通过；Keil Code=55784 RO=2024 RW=900 ZI=105756（RAM 106656 B），HEX 162943 B / SHA-256 `8ECFF625795C49E38E64E7BA92BF03DD547CD9774C9EC11995C56FC6E27363D2`（日志 `MDK-ARM/keil-qekf-20261224.log`）。**主工程 QEKF 尚无任何烧录后实机数据；不得据此飞行。**
+
+## 低电压保护（2026-12-24 晚）
+
+按用户确认新增非飞行阶段欠压巡检，决策见 [D-011](docs/context/DECISIONS.md#d-011)，风险见 [R-015](docs/context/RISKS.md#r-015-低电压保护仅主机与编译验证)：
+
+- **监控范围/采样**：除 `LAUNCH_GUARD`、`FLIGHT` 之外的全部状态（BOOT_INIT、CALIBRATING、BENCH、WAIT_LAUNCH、FINISHED、FAULT）；进入监控立即首采，之后每 2 s 采样一次；使用现有 4 样本平均的 `Battery_ReadMillivolts()`，成功均值严格 `< 7000 mV` 即算低；ADC 失败不算低且打断连续低计时，下个 2 s 重试。离开监控进入 LAUNCH_GUARD/FLIGHT 时停止采样并清除连续低；回到监控状态立即重新首采、重新计时。
+- **首次低电压**：立即短鸣一声（150 ms 高音），同时把 PB0 拉高并永久锁存；不进入阻塞循环。**按用户选择“只拉高 PB0，其他保持不变”**：不改飞行状态、不停舵机/PWM、不取消自动布防或发射检测、不改命令/日志行为；即使 USB 供电让系统继续运行，其他功能照旧，PB0 持续保持高电平直到复位。现有手动按键关机路径仍为原阻塞 `Power_CutOff()`。
+- **连续 6 s 四声**：从首次低样本 t=0 起，之后 t≈2/4/6 s 的采样都成功且 `<7000 mV`（加 t=0 共四次低、跨度 ≥6 s），到满 6 s 响四声（每声 150 ms 高音、间隔 150 ms）。中途任一次 ≥7000 mV 或读取失败就清零当前连续低计时；之后可重新累计完整 6 s 再四声；四声最多成功响一次，单声仅首次低响一次。PB0 锁存始终不释放。
+- **提示优先级**：低电压提示优先于布防双响（并取消正在进行的布防提示）；手动按键的释放/关机提示保持原最高优先级。
+- **协议不变**：不新增 `version`/`status`/低电压字段或日志列，`battery` 等命令、CSV/DLG2/viewer 均不变；`DartApp_Fatal` 在 `app_ready` 后也会运行巡检与蜂鸣。
+- **当前验证（仅主机/编译）**：`test_runtime_*.py` **15 项通过**（原 13 + 新增低电压 2 项，含 9 个状态机模式与 `DartApp_RunOnce` 集成）；viewer 8 项、`test_core.c`、`test_servo_stop.c` 通过；Keil AC5 全量 Rebuild `0 Error / 0 Warning`，Code=56284 RO=2024 RW=932 ZI=105756（RAM 106688 B），HEX 164346 B / SHA-256 `90CC5B49F5ACF02B9A5ED717AD0676F288A1C12CAA48D28B8C05E198FDFA4411`（日志 `MDK-ARM/keil-lowvoltage-20261224.log`）。**本版尚未烧录或做板级/电池实测；软件阈值依赖未校准的 ADC 参考/分压，实际动作电压与 PB0 外部断电能力待核实；不得据此飞行。** 证据与边界见[软件验证说明](docs/flight-control-test.md#当前主机检查)。
 
 ## 当前行为与限制
 
