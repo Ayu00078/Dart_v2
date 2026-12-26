@@ -1,6 +1,12 @@
 #ifndef BIT_OPEN_CONTROL_H
 #define BIT_OPEN_CONTROL_H
 #include "flight_types.h"
+/* Stage1 → Stage2 切换边界，单位 ms：发射确认后的 elapsed_ms 不大于该值仍按
+ * Stage1 控制，大于该值后的第一个有效控制更新进入 Stage2。默认 500 与原逻辑
+ * 一致（500 ms 仍 Stage1、501 ms 起 Stage2）。计时从发射确认起算，包含保护期与
+ * 等待有效控制帧的时间；调整时须给两个阶段都留出有效控制帧：小于 4000 ms
+ * 截止，并明显大于首个有效控制帧的 elapsed_ms（非失重路径约 100–110 ms）。 */
+#define BIT_STAGE1_TO_STAGE2_MS 1000U
 /* 北理工算法外围适配接口；开源算法内部使用静态实例，因此当前只支持一个控制器。 */
 /* 移植算法使用内部静态滤波器，只支持一套实例。外围标定及 PWM 由应用和舵机模块管理。 */
 typedef enum

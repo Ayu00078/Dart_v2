@@ -100,6 +100,32 @@ static void load(FlightConfig *cfg)
 void IMU_Task(void) {}
 void Error_Handler(void) { Flight_Fatal(); longjmp(escape,1); }
 
+static uint16_t expected_f3_pulse(ServoPosition position)
+{
+  uint32_t us,low,high;
+  /* 与实际入口一致：F3 绝对脉宽宏值先按该路中点派生的范围钳位，再与 applied 比较。 */
+  if(position==SERVO_RIGHT_UP)
+  { us=SERVO_F3_RU_PULSE_US; low=SERVO_PWM_RU_MIN_US; high=SERVO_PWM_RU_MAX_US; }
+  else if(position==SERVO_LEFT_UP)
+  { us=SERVO_F3_LU_PULSE_US; low=SERVO_PWM_LU_MIN_US; high=SERVO_PWM_LU_MAX_US; }
+  else if(position==SERVO_LEFT_DOWN)
+  { us=SERVO_F3_LD_PULSE_US; low=SERVO_PWM_LD_MIN_US; high=SERVO_PWM_LD_MAX_US; }
+  else
+  { us=SERVO_F3_RD_PULSE_US; low=SERVO_PWM_RD_MIN_US; high=SERVO_PWM_RD_MAX_US; }
+  if(us<low) us=low;
+  if(us>high) us=high;
+  return (uint16_t)us;
+}
+static void check_f3_applied(void)
+{
+  uint16_t pulse[SERVO_COUNT]; uint8_t i;
+  /* 排队后跨两次 TIM2 帧边界才成为 applied；四路必须同批到达预设值。 */
+  HAL_TIM_PeriodElapsedCallback(&htim2);
+  HAL_TIM_PeriodElapsedCallback(&htim2);
+  ServoControl_GetApplied(pulse,0,0);
+  for(i=0U;i<SERVO_COUNT;i++) assert(pulse[i]==expected_f3_pulse((ServoPosition)i));
+}
+
 static void send_bytes(const char *p)
 {
   while(*p) { huart2.RxState=0; rx_byte=*p++; HAL_UART_RxCpltCallback(&huart2); }
@@ -223,13 +249,19 @@ int main(int argc,char **argv)
   if(!strcmp(mode,"manual")) {
     command("5");
     assert(!strcmp(wire,"ok\r\n") && flight_state==FLIGHT_STATE_WAIT_LAUNCH && arm_beep_active && starts==4);
+    check_f3_applied();
     return 0;
   }
   if(!strcmp(mode,"bench_pulses")) {
     /* 四个合法位置命令在默认 BENCH 状态均接受，不会重复启动 PWM。 */
-    static const char *const commands[]={"RU 1620", "LU 1620", "LD 1620", "RD 1620"};
-    for(i=0;i<sizeof(commands)/sizeof(commands[0]);i++) {
-      command(commands[i]);
+    static const char *const names[]={"RU","LU","LD","RD"};
+    const unsigned centers[]={SERVO_PWM_RU_CENTER_US,SERVO_PWM_LU_CENTER_US,
+                              SERVO_PWM_LD_CENTER_US,SERVO_PWM_RD_CENTER_US};
+    char cmd[24];
+    for(i=0;i<sizeof(names)/sizeof(names[0]);i++) {
+      /* 使用各路自己的中点作为合法脉宽，调参后测试随宏同步生效。 */
+      snprintf(cmd,sizeof(cmd),"%s %u",names[i],centers[i]);
+      command(cmd);
       assert(!strcmp(wire,"ok\r\n") && flight_state==FLIGHT_STATE_BENCH);
       assert(starts==4 && !arm_beep_active);
     }
@@ -241,7 +273,11 @@ int main(int argc,char **argv)
     assert(strstr(wire,"CONFIG_UNCALIBRATED") && !starts);
     command("5");
     assert(!strcmp(wire,"error\r\n") && flight_state==FLIGHT_STATE_BENCH);
-    command("RU 1620");
+    {
+      char cmd[24];
+      snprintf(cmd,sizeof(cmd),"RU %u",(unsigned)SERVO_PWM_RU_CENTER_US);
+      command(cmd);
+    }
     assert(!strcmp(wire,"error\r\n") && !starts);
     tick+=3000; Flight_Run(tick);
     assert(auto_arm_attempted && flight_state==FLIGHT_STATE_BENCH && !starts);
@@ -254,6 +290,7 @@ int main(int argc,char **argv)
     tick++; Flight_Run(tick); Flight_Run(tick); Flight_Run(tick+1);
     assert(auto_arm_attempted);
     assert(flight_state==(!strcmp(mode,"auto")?FLIGHT_STATE_WAIT_LAUNCH:FLIGHT_STATE_BENCH));
+    if(!strcmp(mode,"auto")) check_f3_applied();
     for(i=0;i<4;i++) { Power_UpdateBuzzer(tick+i*150); assert(beeps[5+i]==(!strcmp(mode,"auto") && !(i%2)?40:0)); }
     return 0;
   }
@@ -313,28 +350,34 @@ int main(int argc,char **argv)
     /* 四个不同的脉宽同时检查定时器通道和日志槽位，避免日志正确但引脚写反。 */
     uint16_t pulse[SERVO_COUNT];
     FlightLogRecord record={0}; char csv[256]; uint16_t csv_length;
+    const unsigned ru=SERVO_PWM_RU_CENTER_US+22U, lu=SERVO_PWM_LU_CENTER_US+11U;
+    const unsigned ld=SERVO_PWM_LD_CENTER_US+33U, rd=SERVO_PWM_RD_CENTER_US+44U;
+    char cmd[24], expected[48];
     flight_state=FLIGHT_STATE_BENCH;
-    command("1 1620"); assert(!strcmp(wire,"error\r\n"));
-    command("LU 1631"); assert(!strcmp(wire,"ok\r\n"));
+    /* 旧数字通道语法一律拒绝；合法脉宽以各路中点加不同偏移构造，随宏调参同步。 */
+    snprintf(cmd,sizeof(cmd),"1 %u",(unsigned)SERVO_PWM_RU_CENTER_US);
+    command(cmd); assert(!strcmp(wire,"error\r\n"));
+    snprintf(cmd,sizeof(cmd),"LU %u",lu); command(cmd); assert(!strcmp(wire,"ok\r\n"));
     HAL_TIM_PeriodElapsedCallback(&htim2); HAL_TIM_PeriodElapsedCallback(&htim2);
-    command("RU 1642"); assert(!strcmp(wire,"ok\r\n"));
+    snprintf(cmd,sizeof(cmd),"RU %u",ru); command(cmd); assert(!strcmp(wire,"ok\r\n"));
     HAL_TIM_PeriodElapsedCallback(&htim2); HAL_TIM_PeriodElapsedCallback(&htim2);
-    command("LD 1653"); assert(!strcmp(wire,"ok\r\n"));
+    snprintf(cmd,sizeof(cmd),"LD %u",ld); command(cmd); assert(!strcmp(wire,"ok\r\n"));
     HAL_TIM_PeriodElapsedCallback(&htim2); HAL_TIM_PeriodElapsedCallback(&htim2);
-    command("RD 1664"); assert(!strcmp(wire,"ok\r\n"));
+    snprintf(cmd,sizeof(cmd),"RD %u",rd); command(cmd); assert(!strcmp(wire,"ok\r\n"));
     HAL_TIM_PeriodElapsedCallback(&htim2); HAL_TIM_PeriodElapsedCallback(&htim2);
-    assert(htim3.compare[TIM_CHANNEL_1]==1642U); /* RU: PA6 */
-    assert(htim2.compare[TIM_CHANNEL_2]==1631U); /* LU: PA1 */
-    assert(htim2.compare[TIM_CHANNEL_1]==1653U); /* LD: PA0 */
-    assert(htim3.compare[TIM_CHANNEL_2]==1664U); /* RD: PA7 */
+    assert(htim3.compare[TIM_CHANNEL_1]==ru); /* RU: PA6 */
+    assert(htim2.compare[TIM_CHANNEL_2]==lu); /* LU: PA1 */
+    assert(htim2.compare[TIM_CHANNEL_1]==ld); /* LD: PA0 */
+    assert(htim3.compare[TIM_CHANNEL_2]==rd); /* RD: PA7 */
     ServoControl_GetApplied(pulse,0,0);
-    assert(pulse[SERVO_RIGHT_UP]==1642U && pulse[SERVO_LEFT_UP]==1631U &&
-           pulse[SERVO_LEFT_DOWN]==1653U && pulse[SERVO_RIGHT_DOWN]==1664U);
+    assert(pulse[SERVO_RIGHT_UP]==ru && pulse[SERVO_LEFT_UP]==lu &&
+           pulse[SERVO_LEFT_DOWN]==ld && pulse[SERVO_RIGHT_DOWN]==rd);
     memcpy(record.applied_pulse_us,pulse,sizeof(pulse));
     record.state_flags=(uint8_t)(FLIGHT_STATE_LAUNCH_GUARD | (1U<<3));
     record.time_us=100U;
     assert(FlightLogCsv_FormatRow(&record,0U,0U,csv,sizeof(csv),&csv_length));
-    assert(strstr(csv,",1642,1631,1653,1664,")!=NULL);
+    snprintf(expected,sizeof(expected),",%u,%u,%u,%u,",ru,lu,ld,rd);
+    assert(strstr(csv,expected)!=NULL);
     printf("CSV_BEGIN,1,100\r\n%s",FLIGHT_LOG_CSV_HEADER);
     fwrite(csv,1,csv_length,stdout);
     printf("CSV_END,1\r\n");

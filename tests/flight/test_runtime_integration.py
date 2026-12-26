@@ -27,6 +27,18 @@ def debug(line):
     return dict(token.split(':') for token in line.decode().split()[:-1])
 
 
+def servo_centers():
+    """读取调参头中四路默认中点，避免在测试里再硬编码一份 1620。"""
+    text = (ROOT / 'Module/servo_limits.h').read_text(encoding='utf-8')
+    centers = []
+    for position in ('RU', 'LU', 'LD', 'RD'):
+        match = re.search(r'#define\s+SERVO_PWM_%s_CENTER_US\s+(\d+)U' % position, text)
+        if not match:
+            raise AssertionError('missing center macro for ' + position)
+        centers.append(int(match.group(1)))
+    return centers
+
+
 class Integration(unittest.TestCase):
     """构建真实应用模块，并通过虚拟串口/定时器覆盖端到端行为。"""
     @classmethod
@@ -63,7 +75,8 @@ class Integration(unittest.TestCase):
     def test_position_commands_preserve_named_pin_mapping_in_log(self):
         """确认 LU/RU/LD/RD 命令最终写入对应日志槽位而非旧数字序号。"""
         data = parse_csv(self.run_case('map').decode('ascii'))
-        self.assertEqual([data.rows[0][key] for key in PULSE_FIELDS], [1642, 1631, 1653, 1664])
+        ru, lu, ld, rd = servo_centers()
+        self.assertEqual([data.rows[0][key] for key in PULSE_FIELDS], [ru+22, lu+11, ld+33, rd+44])
 
     def test_display_and_faults(self):
         """核对状态遥测字段、角度显示、故障结束记录和舵机中位/零输出。"""
@@ -78,11 +91,11 @@ class Integration(unittest.TestCase):
             self.assertEqual((fields['F'], fields['e']), ('6', '1'))
             with self.assertRaises(ValueError):
                 debug(line[:-6]+b'\r\n')
-        for stream, pulse in [(body, 0), (self.run_case('overload'), 1620)]:
+        for stream, pulse in [(body, [0, 0, 0, 0]), (self.run_case('overload'), servo_centers())]:
             data = parse_csv(stream.decode())
             for row in data.rows[-2:]:
                 self.assertEqual((data.state(row), row['error']), (6, 7))
-                self.assertEqual([row[key] for key in PULSE_FIELDS], [pulse]*4)
+                self.assertEqual([row[key] for key in PULSE_FIELDS], pulse)
 
     def test_firmware_to_disk(self):
         """把固件导出的 CSV 经过串口采集器和 GUI 保存流程写入临时目录核验。"""
@@ -97,11 +110,11 @@ class Integration(unittest.TestCase):
                 self.assertEqual(len(data.rows), len(times))
                 for i, (row, ms) in enumerate(zip(data.rows, times)):
                     state = 3 if not i else 4 if i==1 or (clip and ms==25) else 6
-                    pulse = 0 if state==6 else 1620
+                    pulse = [0, 0, 0, 0] if state==6 else servo_centers()
                     self.assertEqual((row['i'], row['time_us'], row['t_ms']), (i, 1000000+ms*1000, ms))
                     self.assertEqual(row['F_flags'], state | (64 if i else 8))
                     self.assertEqual(row['error'], 7 if clip and state==6 else 0)
-                    self.assertEqual([row[key] for key in PULSE_FIELDS], [pulse]*4)
+                    self.assertEqual([row[key] for key in PULSE_FIELDS], pulse)
                 class Port(FakeSerial):
                     def write(self, cmd):
                         self.commands.append(cmd)

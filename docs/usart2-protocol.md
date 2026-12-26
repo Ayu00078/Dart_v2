@@ -48,7 +48,7 @@ ms:<u32> F:<u> I:<u> e:<u> R:<i> P:<i> Y:<i> Xdeg:<signed-decimal-1> Ydeg:<signe
 | `log cancel` | 取消二进制/CSV 导出 |
 | `log clear` | BENCH/FINISHED 且日志冻结、未导出时清空记录 |
 
-台架位置从镖头朝镖尾观察，引脚及定时器通道见[舵机位置](../README.md#舵机位置)。`<us>` 为四位十进制微秒值，软件范围 1420–1820 μs，并受各路配置角度限制；当前默认配置有效，合法 BENCH 命令可输出。旧 `1 <us>` 至 `4 <us>` 数字通道语法被拒绝。
+台架位置从镖头朝镖尾观察，引脚及定时器通道见[舵机位置](../README.md#舵机位置)。`<us>` 为四位十进制微秒值，各路软件范围 = 本路独立中点 ± 四路共用幅度（`SERVO_PWM_<位置>_CENTER_US` ± `SERVO_PWM_MAX_DEVIATION_US`，默认即 1380–1860 μs，见 [D-013](context/DECISIONS.md#d-013)），并受该路配置角度限制；当前默认配置有效，合法 BENCH 命令可输出。旧 `1 <us>` 至 `4 <us>` 数字通道语法被拒绝。
 
 非飞行阶段低电压巡检（[D-011](context/DECISIONS.md#d-011)）是后台保护行为：它不新增命令、回复、`status` 字段、`version` 命令或日志/CSV/DLG2 字段，也不改变 `battery` 命令及既有命令行为。低电压触发时只拉高 PB0、发单声/四声提示并保持 PB0，主循环和上述串口功能继续；不能通过串口字段判断是否已锁存断电，需观察 PB0/蜂鸣或外部电源状态。仍应遵守 [R-003](context/RISKS.md) 与 [R-015](context/RISKS.md) 的硬件验证边界。
 

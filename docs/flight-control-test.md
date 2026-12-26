@@ -5,7 +5,7 @@
 ## 当前默认行为
 
 - `FlightConfig_LoadExample` 设置 `calibrated=1U`，且当前配置通过 `FlightConfig_Validate`。因此启动时尝试启动四路舵机 PWM，合法 BENCH 脉宽命令可用，手动布防和 IMU 就绪约 3 秒后的自动布防尝试都通过配置门控。
-- 用户已确认四路机械中位、脉宽增加方向和串口三轴读数方向，见 [D-007](context/DECISIONS.md#d-007)。软件脉宽边界为 1420–1820 μs（1620±200 μs）；机械端点余量、实际波形和全行程安全性仍需硬件核验。
+- 用户已确认脉宽增加方向和串口三轴读数方向，见 [D-007](context/DECISIONS.md#d-007)。四路中点由 `Module/servo_limits.h` 的 `SERVO_PWM_RU_CENTER_US`/`SERVO_PWM_LU_CENTER_US`/`SERVO_PWM_LD_CENTER_US`/`SERVO_PWM_RD_CENTER_US` 独立配置（默认各 1620 µs），幅度四路共用 `SERVO_PWM_MAX_DEVIATION_US`（当前 240 µs）；每路软件脉宽边界 = 本路中点 ± 共用幅度（默认 1380–1860 µs），见 [D-013](context/DECISIONS.md#d-013)。机械端点余量、实际波形和全行程安全性仍需硬件核验。
 - 无效配置仍应被拒绝。默认配置标记为有效是用户确认的软件状态，不代表控制器闭环方向、动态舵效、控制时序或整机飞行已验收。
 - 引脚与控制方向见[舵机位置](../README.md#舵机位置)和[三轴混控](../README.md#三轴混控)。位置枚举和 DLG2/CSV 槽位顺序保持 RU、LU、LD、RD。
 - **姿态解算当前为北理工开源 QEKF**（`Algorithm/attitude.c` 驱动 `Algorithm/bit_open/alg_qekf.c`；见 [D-010](context/DECISIONS.md#d-010)）：`QEKF_Init(..., 10, 0.01f, 1000, 1, 0.03f)`，保留上电 1000 样本陀螺零偏校准，以静止加速度 Roll/Pitch、Yaw=0 四元数为种子；外部 Euler 仍用原固件 Z-Y-X 口径，不直接采用 QEKF 内部 `.roll/.pitch/.yaw`；`lib_time.h` 接 `HAL_GetTick()` 使加速度二阶 IIR 递推。
@@ -13,8 +13,52 @@
 - **低电压保护（2026-12-24 晚，用户确认，见 [D-011](context/DECISIONS.md#d-011)）**：除 `LAUNCH_GUARD`/`FLIGHT` 外全部状态（含 `BOOT_INIT`、`CALIBRATING`、`BENCH`、`WAIT_LAUNCH`、`FINISHED`、`FAULT`）进入监控立即首采，之后每 2 s 用现有 4 样本平均读取；成功均值严格 `<7000 mV` 时**立即单声 150 ms 高音 + 拉高 PB0 并永久锁存**；从首次低起 t≈2/4/6 s 都成功且低（4 次低、跨度≥6 s）→ **四声**（150 ms 高音、间隔 150 ms）。ADC 失败不算低且打断连续低；离开监控停止采样/清除计时，回来立即重采重计；四声最多成功一次、单声仅首次低一次。**按用户选择“只拉高 PB0，其他保持不变”**：不改状态/PWM/舵机/自动布防/发射检测/命令/日志；USB 供电使系统仍运行时对照常动作，只持续保持 PB0。风险见 [R-015](context/RISKS.md#r-015-低电压保护仅主机与编译验证)。
 - 控制器调用路径为 `App/flight_runtime.c` → `Algorithm/bit_open_control.c`。默认禁用 OpenMV 运行任务；自动布防、发射检测/保护期/飞行状态机、PWM 帧、舵机映射、日志/CSV/DLG2、USART2 命令集均未因 QEKF 迁移改变；**未新增 `version` 命令或日志列**。
 - 正常结束、过载或截止会请求停止 PWM，并保留尾段日志；HAL 停止结果不证明引脚已经停波或机械卸力。
+- **F3 初始舵机姿态（2026-12-26，[D-012](context/DECISIONS.md#d-012)）**：`Module/servo_limits.h` 的 `SERVO_F3_RU_PULSE_US`/`SERVO_F3_LU_PULSE_US`/`SERVO_F3_LD_PULSE_US`/`SERVO_F3_RD_PULSE_US` 为绝对脉宽（µs，独立于各舵机中点；当前保留已调好的 1740/1500/1500/1740）；`Flight_Arm()` 全部门控通过后整帧排队，下一 TIM2 帧边界生效，保持到进入 F5 后第一次 `ServoControl_Publish()`；越界值在 `ServoControl_PublishPulseUS()` 内按该路中点派生的软件范围（默认 1380–1860 µs）钳位；F3 `disarm` 不撤预设；提交失败则留在 BENCH。
+- **Stage1→Stage2 切换时间参数（2026-12-26，[D-012](context/DECISIONS.md#d-012)）**：`Algorithm/bit_open_control.h` 的 `BIT_STAGE1_TO_STAGE2_MS` 默认 `500U`（ms）；只替换 `bit_open_control.c` 的 `elapsed_ms <= 500U`，保留 `<=`、计时起点 `launch_tick`、`>100 ms` 控制门控与 `>=4000 ms` 截止。过小/过大可使某阶段无有效控制帧，边界条件见 D-012/R-016。
 
 ## 当前主机检查
+
+### 2026-12-26 晚：舵机中点独立配置（当前）
+
+在保留工作区既有修改（PID/`alg_pid.c`、`SERVO_PWM_MAX_DEVIATION_US=240U`、F3 预设 1740/1500/1500/1740）的基础上完成 [D-013](context/DECISIONS.md#d-013)，并执行：
+
+| 检查对象 | 结果与范围 |
+| --- | --- |
+| `test_runtime_*.py` | **16 项通过**（含 `test_runtime_f3_preset.py` 按新模型扩展） |
+| `test_core.c` | GCC C99 编译并运行通过（扩展默认中点/范围/校验断言） |
+| `test_servo_stop.c` | GCC C99 编译并运行通过（改为四路独立中点/范围） |
+| `tools/flight_viewer/test_capture.py` | 8 项通过（原范围） |
+| Keil AC5 全量 Rebuild | `Dart_v2` 目标 0 Error / 0 Warning，见下 |
+
+- `test_core.c`：`FlightConfig_LoadExample` 的四路 `trim_us` 分别等于 `SERVO_PWM_RU/LU/LD/RD_CENTER_US`，`min_us/max_us` 分别等于对应 `SERVO_PWM_<位置>_MIN_US/MAX_US`（=本路中点±共用幅度）；只改一路中点而不同步改派生范围会被 `FlightConfig_Validate` 拒绝；原日志序列化样本值改为不依赖中位的 1717U。
+- `test_runtime_f3_preset.py`：用自定义四路不同中点 `{1580,1620,1660,1600}` 驱动真实 `Module/servo_control.c`。初始化/回中输出各自中点；`SetPulse` 1840 对 LU 合法（上限 1860）但对 RU 非法（上限 1820），改一路不影响其它已生效通道；越界输入分别按该路范围钳位到 `{1340,1380,1900,1840}`；F3 绝对脉宽整帧原子提交、原 `ServoControl_Publish(全零)` 回各路自身 trim、空指针/停输出拒绝等原断言保留。
+- `test_runtime_bit_open.py`：PWM 方向断言以 `cfg.servo.trim_us[i]` 为各路零点，不再引用已移除的共用中点宏。
+- `test_runtime_integration.py` 与 `runtime_mock/scenarios.c`：默认回中/过载/F3 applied 期望从 `servo_limits.h` 的中点或按路范围推导（Python 用 `servo_centers()` 读取四路宏），不再硬编码 1620；`test_runtime_recovery.py` 的预设入口桩断言继续按四路宏值传入。
+- Keil `Dart_v2` 目标 AC5 V5.06 update 6 (build 750) 全量 Rebuild：`0 Error(s), 0 Warning(s)`（日志 `MDK-ARM/keil-servo-centers-20261226.log`），`Program Size: Code=56608 RO-data=2088 RW-data=932 ZI-data=105756`（RAM 合计 106688 B；ROM 合计 59628 B）；`Dart_v2.axf` 895240 B / SHA-256 `E7424146BB0840893A3AEE37515526D3479438CABA74893038ED57BEDC2FEB03`，`Dart_v2.hex` 165447 B / SHA-256 `72AF3CE2B9C162CF3D08011A00E934A766592CD67627848D8B5BECE773287512`。
+
+**验证边界（2026-12-26 晚，当前）**：只执行主机测试和 Keil 全量编译，**未烧录、未做板级/舵机/电池测试**。各舵机真实机械零位/方向/行程、共用幅度与软件范围、单路调参后其它通道输出独立、F3 绝对预设在新中点下的偏转/钳位、实际 PWM/电流/温升与闭环响应均待硬件验证；仅默认四路 1620U 时主机测试确认输出与改前行为一致。风险见 [R-017](context/RISKS.md#r-017-舵机中点独立配置仅主机与编译验证)。
+
+### 2026-12-26 早些时候：F3 初始舵机姿态与 Stage 切换时间参数化（历史）
+
+在保留工作区既有未提交 PID/`alg_pid.c` 修改的基础上完成 [D-012](context/DECISIONS.md#d-012)，并执行：
+
+| 检查对象 | 结果与范围 |
+| --- | --- |
+| `test_runtime_*.py` | **16 项通过**（原 15 + 新增 `test_runtime_f3_preset.py` 1 项） |
+| `test_core.c` | GCC C99 编译并运行通过（原范围） |
+| `test_servo_stop.c` | GCC C99 编译并运行通过（原范围） |
+| `tools/flight_viewer/test_capture.py` | 8 项通过（原范围） |
+| Keil AC5 全量 Rebuild | `Dart_v2` 目标 0 Error / 0 Warning，见下 |
+
+- `test_runtime_f3_preset.py`（新增）：真实 `Module/servo_control.c` + mock HAL。四路不同脉宽一次 `ServoControl_PublishPulseUS()` 后，帧边界前 applied/比较值均不变，跨一次 TIM2 帧边界四路 CCR 同批改变、再跨一次 applied 全为预设值；`{1000,1419,1821,70000}` → `{1420,1420,1820,1820}`、`{1420,0,UINT32_MAX,1821}` → `{1420,1420,1820,1820}`（运行期钳位）；预设后 `ServoControl_Publish(全零)` 整帧覆盖回 1620；空指针与停输出后拒绝且不改已停状态。
+- `test_runtime_bit_open.py`：Stage1/Stage2 及后续取样时刻改由 `BIT_STAGE1_TO_STAGE2_MS` 推导（宏值仍 Stage1、`+1` 进入 Stage2），调参后不再依赖 500/501 字面量。
+- `test_runtime_recovery.py`：新增 `ServoControl_PublishPulseUS` 桩；`Flight_Arm()` 成功前传入四个宏值、失败留 BENCH/不置 `auto_arm_attempted`/不改 `flight_error`与 PWM 状态。
+- `runtime_mock/scenarios.c`：手动命令 `5` 与自动布防进入 F3 后，经真实 `servo_control` 两次帧回调，`applied` 四路等于钳位到软件范围后的宏值；原启动/停止/故障场景保持通过。
+- Keil `Dart_v2` 目标 AC5 V5.06 update 6 (build 750) 全量 Rebuild：`0 Error(s), 0 Warning(s)`（日志 `MDK-ARM/keil-f3preset-stage-20261226.log`），`Program Size: Code=56424 RO-data=2040 RW-data=932 ZI-data=105756`（RAM 合计 106688 B；ROM 合计 59396 B）；`Dart_v2.axf` 893908 B / SHA-256 `F511F02B163CB261A20ABF5EAA168611E984AA0B684C265A0585BD64FAF213AA`，`Dart_v2.hex` 164788 B / SHA-256 `0824BB4DC0252A4797DFFE452BAAB01AECBA4EB5D580344CAC882BC909C757E9`。
+
+**验证边界（2026-12-26）**：只执行主机测试和 Keil 全量编译；**未烧录、未做板级/舵机/电池测试**。预设的实际舵面方向、机械行程、静态偏转电流/发热、对早期低头的补偿效果、进入 F3 到首帧预设的延迟、`disarm` 后保持及阶段宏调参后的姿态响应均待硬件验证；`BIT_STAGE1_TO_STAGE2_MS` 过小/过大时某阶段无有效控制帧（`>100 ms` 门控、`>=4000 ms` 截止与 5 ms 控制节拍决定）。风险见 [R-016](context/RISKS.md#r-016-f3-初始舵机姿态与阶段切换时间参数仅主机与编译验证)。工作区既有未提交修改不属本次改动，仍保留在原处。
+
+### 2026-12-24 晚：QEKF 与低电压保护（历史）
 
 2026-12-24 晚，在已迁移控制链的基础上把主工程姿态解算从 Mahony 替换为 QEKF，随后又按用户确认加入低电压保护，并在当前工作区执行：
 

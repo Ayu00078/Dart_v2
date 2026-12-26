@@ -213,10 +213,9 @@ float DeFuzzy(const uint8_t (*rule)[7], float* set, Interval* eRange, Interval* 
 {
     /* 把实际输入范围线性映射到 [-3,3]，每个轴最多落在相邻两级之间。 */
     float mappedE = 3 * (2 * e - eRange->right - eRange->left) / (eRange->right - eRange->left);
-    // 注意：当前移植实现用误差 e 计算 mappedEC，而不是用误差变化量 ec；
-    // 这会影响二维模糊规则的第二个输入，后续调整参数前应结合原工程核验。
-    float mappedEC = 3 * (2 * e - ecRange->right - ecRange->left) / (ecRange->right - ecRange->left);
-    // float mappedEC = 3 * (2 * ec - ecRange->right - ecRange->left) / (ecRange->right - ecRange->left);
+    // 计算映射后的误差变化率
+    //float mappedEC = 3 * (2 * e - ecRange->right - ecRange->left) / (ecRange->right - ecRange->left);
+    float mappedEC = 3 * (2 * ec - ecRange->right - ecRange->left) / (ecRange->right - ecRange->left);
     P = mappedE;
     Pc = mappedEC;
     uint8_t eIndex1 = 0, eIndex2 = 0;

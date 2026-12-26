@@ -42,6 +42,8 @@ static IMU_Sample input;
 HostDwt host_dwt;
 static uint8_t available=1U, fail_update, fail_publish, fail_stop;
 static uint32_t stops,updates,publishes;
+static uint32_t preset_publishes, preset_pulses[4];
+static uint8_t preset_publish_fail;
 static uint8_t imu_flight;
 static float published[4];
 static float test_dt;
@@ -65,6 +67,12 @@ void IMU_SetFlightMode(uint8_t enabled) { imu_flight=enabled; }
 uint8_t ServoControl_Stop(void) { stops++; return !fail_stop; }
 uint8_t ServoControl_Publish(const float f[4])
 { if(fail_publish)return 0; memcpy(published,f,sizeof(published)); publishes++; return 1; }
+uint8_t ServoControl_PublishPulseUS(const uint32_t p[4])
+{
+  unsigned i; if(preset_publish_fail)return 0U;
+  for(i=0;i<4;i++) preset_pulses[i]=p[i];
+  preset_publishes++; return 1U;
+}
 void ServoControl_GetApplied(uint16_t p[4],uint32_t *s,uint32_t *t)
 { unsigned i; for(i=0;i<4;i++)p[i]=(stops&&!fail_stop)?0:1700; if(s)*s=1; if(t)*t=0; }
 void BitOpenControl_ObservePrelaunch(BitOpenControl *c,const IMU_Sample *s) {(void)c;(void)s;}
@@ -98,12 +106,29 @@ static void reset(void)
   log_tick=1000; last_control_tick=1000; last_sample_tick=1000;
   last_imu_sequence=last_log_sequence=0; control_valid=0;
   control_clock_valid=0; last_control_cycles=0;
-  stops=updates=publishes=0; available=1; fail_update=fail_publish=fail_stop=0; imu_flight=1;
+  stops=updates=publishes=preset_publishes=0; available=1; fail_update=fail_publish=fail_stop=0;
+  preset_publish_fail=0U; imu_flight=1;
 }
 int main(void)
 {
   /* 覆盖发射保护、超载去重、IMU 中断恢复、故障保持、停机和日志尾段。 */
   FlightLogRecord r; uint32_t t; uint16_t n;
+  /* F3 初始姿态：提交成功才进入 WAIT_LAUNCH 并整帧传入四个宏值；失败留在 BENCH。 */
+  reset(); FlightLog_Init(); FlightConfig_LoadExample(&flight_config);
+  flight_state=FLIGHT_STATE_BENCH; flight_error=FLIGHT_ERROR_NONE;
+  pwm_state=PWM_STARTED; auto_arm_attempted=0U; preset_publish_fail=1U;
+  assert(!Flight_Arm(1000));
+  assert(flight_state==FLIGHT_STATE_BENCH && !auto_arm_attempted && preset_publishes==0U);
+  assert(flight_error==FLIGHT_ERROR_NONE && pwm_state==PWM_STARTED);
+  preset_publish_fail=0U;
+  assert(Flight_Arm(1000));
+  assert(flight_state==FLIGHT_STATE_WAIT_LAUNCH && auto_arm_attempted && preset_publishes==1U);
+  assert(preset_pulses[SERVO_RIGHT_UP]==SERVO_F3_RU_PULSE_US);
+  assert(preset_pulses[SERVO_LEFT_UP]==SERVO_F3_LU_PULSE_US);
+  assert(preset_pulses[SERVO_LEFT_DOWN]==SERVO_F3_LD_PULSE_US);
+  assert(preset_pulses[SERVO_RIGHT_DOWN]==SERVO_F3_RD_PULSE_US);
+  /* 还原本测试加载的默认配置，不改变后续自动布防用例的初始条件。 */
+  memset(&flight_config,0,sizeof(flight_config)); auto_arm_attempted=0U;
   reset(); flight_state=FLIGHT_STATE_BENCH; imu_ready_tick=1000;
   /* 自动布防计时边界：3999 ms 不触发，达到 4000 ms 才尝试。 */
   Flight_Run(3999); assert(!auto_arm_attempted);

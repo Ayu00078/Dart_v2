@@ -17,7 +17,7 @@
 
 源码统一用 `SERVO_LEFT_UP`、`SERVO_RIGHT_UP`、`SERVO_LEFT_DOWN` 和 `SERVO_RIGHT_DOWN`。日志与开源混控的既有槽位顺序仍固定为 RU、LU、LD、RD，以保持 DLG2/CSV 兼容；这个内部顺序不代表从左上开始编号。旧 CSV 的 `1/2/3/4` 列分别归一为 RU/LU/LD/RD。
 
-BENCH 台架命令使用 `LU <微秒>`、`RU <微秒>`、`LD <微秒>` 和 `RD <微秒>`。旧数字通道命令会被拒绝。当前装配的四路机械中位为 **1620 μs**，脉宽增加时尾翼均逆时针转动。1420–1820 μs 是暂用软件范围，机械安全行程待核实。见[实测约定](docs/context/DECISIONS.md#d-007)。
+BENCH 台架命令使用 `LU <微秒>`、`RU <微秒>`、`LD <微秒>` 和 `RD <微秒>`。旧数字通道命令会被拒绝。脉宽增加时尾翼均逆时针转动。四路中点由 `Module/servo_limits.h` 的 `SERVO_PWM_RU_CENTER_US` / `SERVO_PWM_LU_CENTER_US` / `SERVO_PWM_LD_CENTER_US` / `SERVO_PWM_RD_CENTER_US` **独立配置（默认各 1620 μs）**；正负偏转幅度四路共用 `SERVO_PWM_MAX_DEVIATION_US`（当前 240 μs）。每路软件脉宽范围 = 本路中点 ± 共用幅度（默认 1380–1860 μs），机械安全行程待核实。见[实测约定](docs/context/DECISIONS.md#d-007)与 [D-013](docs/context/DECISIONS.md#d-013)。
 
 ### 三轴混控
 
@@ -32,7 +32,7 @@ BENCH 台架命令使用 `LU <微秒>`、`RU <微秒>`、`LD <微秒>` 和 `RD <
 | 正 Roll | + | + | + | + | 顺时针转动 |
 | 负 Roll | − | − | − | − | 逆时针转动 |
 
-混控使用角速度环输出，各轴分量分别查表后叠加、限幅。发射后 **超过 500 ms** 时，Pitch 按设计关闭角度环，角速度目标为零；此时静态 Pitch 偏差本身不产生纠偏。Yaw 和 Roll 继续按姿态目标控制。见[阶段约定](docs/context/DECISIONS.md#d-008)。
+混控使用角速度环输出，各轴分量分别查表后叠加、限幅。发射后 `elapsed_ms` **超过 `BIT_STAGE1_TO_STAGE2_MS`（默认 500 ms）** 时，Pitch 按设计关闭角度环，角速度目标为零；此时静态 Pitch 偏差本身不产生纠偏。Yaw 和 Roll 继续按姿态目标控制。见[阶段约定](docs/context/DECISIONS.md#d-008)与 [D-012](docs/context/DECISIONS.md#d-012)。
 
 ## 软件结构
 
@@ -77,6 +77,22 @@ PID、模糊 PID、前馈/微分和反馈低通统一使用**相邻有效控制�
 - **提示优先级**：低电压提示优先于布防双响（并取消正在进行的布防提示）；手动按键的释放/关机提示保持原最高优先级。
 - **协议不变**：不新增 `version`/`status`/低电压字段或日志列，`battery` 等命令、CSV/DLG2/viewer 均不变；`DartApp_Fatal` 在 `app_ready` 后也会运行巡检与蜂鸣。
 - **当前验证（仅主机/编译）**：`test_runtime_*.py` **15 项通过**（原 13 + 新增低电压 2 项，含 9 个状态机模式与 `DartApp_RunOnce` 集成）；viewer 8 项、`test_core.c`、`test_servo_stop.c` 通过；Keil AC5 全量 Rebuild `0 Error / 0 Warning`，Code=56284 RO=2024 RW=932 ZI=105756（RAM 106688 B），HEX 164346 B / SHA-256 `90CC5B49F5ACF02B9A5ED717AD0676F288A1C12CAA48D28B8C05E198FDFA4411`（日志 `MDK-ARM/keil-lowvoltage-20261224.log`）。**本版尚未烧录或做板级/电池实测；软件阈值依赖未校准的 ADC 参考/分压，实际动作电压与 PB0 外部断电能力待核实；不得据此飞行。** 证据与边界见[软件验证说明](docs/flight-control-test.md#当前主机检查)。
+
+## F3 初始舵机姿态与阶段切换参数（2026-12-26）
+
+按 `/grill-me` 逐项确认实现（[D-012](docs/context/DECISIONS.md#d-012)、[R-016](docs/context/RISKS.md#r-016-f3-初始舵机姿态与阶段切换时间参数仅主机与编译验证)）：
+
+- 进入 F3（`WAIT_LAUNCH`）时，`Flight_Arm()` 把 `Module/servo_limits.h` 中 `SERVO_F3_RU_PULSE_US` / `SERVO_F3_LU_PULSE_US` / `SERVO_F3_LD_PULSE_US` / `SERVO_F3_RD_PULSE_US`（绝对脉宽 µs，独立调参，与各舵机中点无关；当前保留已调好的 1740/1500/1500/1740）整帧排队，下一 TIM2 帧边界输出；越界值在 `ServoControl_PublishPulseUS()` 内按该路中点派生的软件范围（默认 1380–1860 µs）钳位。预设保持到进入 F5 后原控制链第一次 `ServoControl_Publish()`；F3 中 `disarm` 回 BENCH 不撤预设；预设提交失败则留在 BENCH。
+- Stage1→Stage2 边界由 `Algorithm/bit_open_control.h` 的 `BIT_STAGE1_TO_STAGE2_MS`（默认 500U，单位 ms）配置：`elapsed_ms <= 该值` 仍 Stage1，`>` 后的第一个有效控制更新进入 Stage2；计时仍从发射确认起算，默认行为与旧 500 ms 一致，另两个无关 500 ms 与 100/4000 ms 门控未改。调参须给两阶段留出有效控制帧（说明见 [D-012](docs/context/DECISIONS.md#d-012)）。
+- 当前仅完成主机测试与 Keil 全量编译（见[软件验证说明](docs/flight-control-test.md#当前主机检查)）；**未烧录，实际舵面方向/行程/电流/发热、补偿效果与调参后的闭环响应均待硬件验证**。
+
+## 舵机中点独立配置（2026-12-26）
+
+按要求完成（[D-013](docs/context/DECISIONS.md#d-013)、[R-017](docs/context/RISKS.md#r-017-舵机中点独立配置仅主机与编译验证)）：
+
+- 四路中点宏 `SERVO_PWM_RU_CENTER_US` / `SERVO_PWM_LU_CENTER_US` / `SERVO_PWM_LD_CENTER_US` / `SERVO_PWM_RD_CENTER_US` 默认各 `1620U`；只改其中一路不影响其他舵机。`SERVO_PWM_MAX_DEVIATION_US`、`SERVO_US_PER_RAD`、`SERVO_FIN_MIN_RAD/MAX_RAD` 仍为四路共用，不按舵机分设幅度。
+- 每路 `SERVO_PWM_<位置>_MIN_US/MAX_US` = 本路中点 ± 共用幅度（默认 1380–1860 µs）。`ServoControl_Init` 用各路 `trim_us` 回中；`ServoControl_Publish` 用本路中点换算、按本路范围校验/钳位；`ServoControl_SetPulse` 与 F3 `ServoControl_PublishPulseUS` 按被操作通道的范围检查/钳位；`FlightConfig_Validate` 要求各路中点与范围都和宏一致；编译期 `#if` 检查每路范围都在 20 ms 单帧内。F3 的四个绝对脉宽宏保持独立，不改写成相对中心的偏移。
+- 主机/Keil 验证结果见[软件验证说明](docs/flight-control-test.md#当前主机检查)；**未烧录，实际中位、机械行程、共用幅度与调参后的闭环响应待硬件验证**。
 
 ## 当前行为与限制
 

@@ -30,7 +30,7 @@ python -B -m unittest discover -s tests/flight -p 'test_runtime_*.py' -v
 python -B -m unittest discover -s tools/flight_viewer -p 'test_capture.py' -v
 ```
 
-截至 2026-12-24 更晚（QEKF 与低电压保护后），`test_runtime_*.py` 为 **15 项**：原控制器/运行时/日志/恢复 11 项 + `test_runtime_qekf.py`（QEKF 姿态 8 组与真实 `IMU_Task` 的 `prelaunch`/`gated` 两场景）+ `test_runtime_low_voltage.py`（真实 `power.c`/`buzzer.c` 的 9 个低压状态机模式和 `DartApp_RunOnce` 集成；电池 ADC 用脚本替身）。这些是主机测试，不烧录、不操作硬件；QEKF 与低电压保护均尚无板级数据，风险见 [R-003](RISKS.md)、[R-014](RISKS.md)、[R-015](RISKS.md)。低电压测试需 `tests/flight/low_voltage_mock_hal.h`，由测试脚本自动 `-include`，无需手工配置。
+截至 2026-12-26（F3 初始舵机姿态与阶段切换参数后），`test_runtime_*.py` 为 **16 项**：此前 15 项（原控制器/运行时/日志/恢复 11 项 + `test_runtime_qekf.py` 的 QEKF 与真实 `IMU_Task` 两场景 + `test_runtime_low_voltage.py` 的低压状态机和 `DartApp_RunOnce` 集成）+ `test_runtime_f3_preset.py`（真实舵机控制器的整帧脉宽入口、钳位与停输出保护）。这些是主机测试，不烧录、不操作硬件；QEKF、低电压保护、F3 初始姿态与阶段时间调参均尚无板级数据，风险见 [R-003](RISKS.md)、[R-014](RISKS.md)、[R-015](RISKS.md)、[R-016](RISKS.md)。低电压测试需 `tests/flight/low_voltage_mock_hal.h`，由测试脚本自动 `-include`，无需手工配置。
 
 核心 C 测试：
 

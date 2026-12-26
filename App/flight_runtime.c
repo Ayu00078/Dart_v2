@@ -158,6 +158,12 @@ uint8_t Flight_Arm(uint32_t now)
       (pwm_state != PWM_STARTED) || FlightLog_IsFrozen() || (FlightLog_Count() != 0U) ||
       status->state != IMU_STATE_RUNNING)
     return 0U;
+  {
+    /* 进入 F3 时先整帧排入初始舵机姿态；提交失败就不进入 F3、不改任何状态。 */
+    static const uint32_t f3_pulse[SERVO_COUNT] = {
+        SERVO_F3_RU_PULSE_US, SERVO_F3_LU_PULSE_US, SERVO_F3_LD_PULSE_US, SERVO_F3_RD_PULSE_US};
+    if (!ServoControl_PublishPulseUS(f3_pulse)) return 0U;
+  }
   flight_state = FLIGHT_STATE_WAIT_LAUNCH;
   flight_error = FLIGHT_ERROR_NONE;
   control_valid = 0U;

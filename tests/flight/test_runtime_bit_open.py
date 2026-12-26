@@ -84,7 +84,8 @@ static void check_axis(int axis,int sign)
   if(axis==0) s.q_nb.x=sinf(half);
   if(axis==1) s.q_nb.y=sinf(half);
   if(axis==2) s.q_nb.z=sinf(half);
-  assert(BitOpenControl_Update(&c,&s,500U,0.005f,1U,out));
+  /* 阶段边界由生产宏决定：边界值仍属 Stage1，越过 1 ms 才进入 Stage2。 */
+  assert(BitOpenControl_Update(&c,&s,BIT_STAGE1_TO_STAGE2_MS,0.005f,1U,out));
   assert(c.phase==BIT_OPEN_PHASE_STAGE1);
   BitOpenControl_GetLogData(&c,&log);
   assert(fabsf(log.measured_deg[axis]+sign*6.0f)<0.01f);
@@ -97,12 +98,12 @@ static void check_axis(int axis,int sign)
   for(i=0;i<SERVO_COUNT;i++) {
     int direction=expected[axis][i]*sign;
     assert(c.fin_deg[i]*direction>0.0f && out[i]*direction>0.0f);
-    assert(((int)compare[i]-(int)SERVO_PWM_CENTER_US)*direction>0);
+    assert(((int)compare[i]-(int)(cfg.servo.trim_us[i]+0.5f))*direction>0);
   }
 
-  /* 超过 500 ms 时仅 Pitch 退出角度环；静态偏差仍记录，但不再驱动尾翼。 */
+  /* 超过切换边界后仅 Pitch 退出角度环；静态偏差仍记录，但不再驱动尾翼。 */
   s.sequence++;
-  assert(BitOpenControl_Update(&c,&s,501U,0.005f,1U,out));
+  assert(BitOpenControl_Update(&c,&s,BIT_STAGE1_TO_STAGE2_MS+1U,0.005f,1U,out));
   assert(c.phase==BIT_OPEN_PHASE_STAGE2);
   BitOpenControl_GetLogData(&c,&log);
   assert(fabsf(log.error_deg[axis]-sign*6.0f)<0.01f);
@@ -112,7 +113,7 @@ static void check_axis(int axis,int sign)
   }
   if(axis==1) {
     s.sequence++; s.gyro_rps.y=sign*0.1f;
-    assert(BitOpenControl_Update(&c,&s,502U,0.005f,1U,out));
+    assert(BitOpenControl_Update(&c,&s,BIT_STAGE1_TO_STAGE2_MS+2U,0.005f,1U,out));
     for(i=0;i<SERVO_COUNT;i++) assert(out[i]*expected[axis][i]*sign<0.0f);
   }
 }
@@ -125,7 +126,8 @@ static void check_configured_chain(void)
   /* prepare() 在 150 ms 已捕获零姿态目标并完成一次全零输入更新。 */
   prepare(&c,&s);
   s.gyro_rps.y=rate; s.gyro_rps.z=rate;
-  assert(BitOpenControl_Update(&c,&s,400U,0.005f,0U,out));
+  /* 前三步都必须在 Stage1 内取样；以生产切换宏为基准，调参后测试同步生效。 */
+  assert(BitOpenControl_Update(&c,&s,BIT_STAGE1_TO_STAGE2_MS,0.005f,0U,out));
   BitOpenControl_GetLogData(&c,&log);
   assert(log.pid_dt_s==0.005f);
   assert(fabsf(log.kp[1]-0.2f)<1e-6f && fabsf(log.kp[2]-0.2f)<1e-6f);
@@ -135,19 +137,19 @@ static void check_configured_chain(void)
   assert(fabsf(log.output[2]+0.01485714f)<1e-5f);
   /* 第二步换 10 ms 步长：PID dt 与 LPF/D 滤波器共用本次 dt。 */
   ++s.sequence;
-  assert(BitOpenControl_Update(&c,&s,405U,0.01f,0U,out));
+  assert(BitOpenControl_Update(&c,&s,BIT_STAGE1_TO_STAGE2_MS,0.01f,0U,out));
   BitOpenControl_GetLogData(&c,&log);
   assert(log.pid_dt_s==0.01f);
   /* 跳过门控可使下一次有效间隔超过 20 ms；与已验证实现一致不设上限。 */
   ++s.sequence;
-  assert(BitOpenControl_Update(&c,&s,410U,0.026f,0U,out));
+  assert(BitOpenControl_Update(&c,&s,BIT_STAGE1_TO_STAGE2_MS,0.026f,0U,out));
   BitOpenControl_GetLogData(&c,&log);
   assert(log.pid_dt_s==0.026f);
   /* 控制步长本身非法必须拒绝，不静默替换为固定 1 ms。 */
   ++s.sequence;
-  assert(!BitOpenControl_Update(&c,&s,415U,NAN,0U,out));
+  assert(!BitOpenControl_Update(&c,&s,BIT_STAGE1_TO_STAGE2_MS+1U,NAN,0U,out));
   ++s.sequence;
-  assert(!BitOpenControl_Update(&c,&s,420U,0.0f,0U,out));
+  assert(!BitOpenControl_Update(&c,&s,BIT_STAGE1_TO_STAGE2_MS+1U,0.0f,0U,out));
   /* Reset 清空 PID 误差、D 滤波与反馈低通历史：重新零输入时输出严格为 0。 */
   BitOpenControl_Reset(&c);
   memset(&s,0,sizeof(s));

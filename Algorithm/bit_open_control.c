@@ -138,11 +138,13 @@ static void initialize_controllers(void)
   memset(&fuzzy_h_omega, 0, sizeof(fuzzy_h_omega));
   memset(&fuzzy_r_omega, 0, sizeof(fuzzy_r_omega));
 
-  /* 保留原增益/截止参数；每次有效控制更新显式传入实测控制步长。 */
+  /* 保留原增益/截止参数；每次有效控制更新显式传入实测控制步长。
+  PID_Init(&控制器, Kp, Ki, Kd, Kf,
+         积分限幅, 输出限幅, 微分滤波参数, 前馈滤波参数); */
   PID_Init(&pid_v, 0.25f, 0.0f, 0.001f, 0.0f, 1.0f, 10.0f, 50.0f, 100.0f);
-  PID_Init(&pid_h, 0.15f, 0.0f, 0.001f, 0.0f, 1.0f, 10.0f, 50.0f, 100.0f);
-  PID_Init(&pid_r, 0.10f, 0.0f, 0.001f, 0.0f, 0.2f, 7.0f, 50.0f, 100.0f);
-  PID_Init(&pid_v_omega, 0.0f, 0.0f, 0.001f, 0.0f, 1.0f, 10.0f, 50.0f, 100.0f);
+  PID_Init(&pid_h, 0.10f, 0.0f, 0.001f, 0.0f, 1.0f, 7.0f, 50.0f, 100.0f);
+  PID_Init(&pid_r, 0.15f, 0.0f, 0.001f, 0.0f, 0.2f, 7.0f, 50.0f, 100.0f);
+  PID_Init(&pid_v_omega, 0.1f, 0.0f, 0.001f, 0.0f, 1.0f, 10.0f, 50.0f, 100.0f);
   Filter_Lowpass_Init(RATE_GYRO_LPF_PARAM, &gyro_feedback_lpf[0]);
   Filter_Lowpass_Init(RATE_GYRO_LPF_PARAM, &gyro_feedback_lpf[1]);
   Filter_Lowpass_Init(RATE_GYRO_LPF_PARAM, &gyro_feedback_lpf[2]);
@@ -283,7 +285,7 @@ uint8_t BitOpenControl_Update(BitOpenControl *control, const IMU_Sample *sample,
     memset(fin_rad, 0, SERVO_COUNT * sizeof(float));
     return 1U;
   }
-  control->phase = (elapsed_ms <= 500U) ? BIT_OPEN_PHASE_STAGE1 : BIT_OPEN_PHASE_STAGE2;
+  control->phase = (elapsed_ms <= BIT_STAGE1_TO_STAGE2_MS) ? BIT_OPEN_PHASE_STAGE1 : BIT_OPEN_PHASE_STAGE2;
 
   /* 仅滤波送速率环的机体系陀螺反馈副本；姿态更新/外环仍用原始样本。 */
   gyro_feedback_dps[0] = Filter_Lowpass(sample->gyro_rps.x * BIT_RAD_TO_DEG,

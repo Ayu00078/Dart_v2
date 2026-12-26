@@ -38,18 +38,24 @@ int main(void)
   /* 先验证正常停机：四路各停一次，发布被拒绝且帧计数保持不变。 */
   ServoConfig config; uint16_t pulses[4]; uint32_t frame,after;
   const float deflect[4]={0.1f,0.1f,0.1f,0.1f}; unsigned int i;
+  const uint16_t center[SERVO_COUNT]={(uint16_t)SERVO_PWM_RU_CENTER_US,(uint16_t)SERVO_PWM_LU_CENTER_US,
+                                      (uint16_t)SERVO_PWM_LD_CENTER_US,(uint16_t)SERVO_PWM_RD_CENTER_US};
+  const float min_us[SERVO_COUNT]={(float)SERVO_PWM_RU_MIN_US,(float)SERVO_PWM_LU_MIN_US,
+                                   (float)SERVO_PWM_LD_MIN_US,(float)SERVO_PWM_RD_MIN_US};
+  const float max_us[SERVO_COUNT]={(float)SERVO_PWM_RU_MAX_US,(float)SERVO_PWM_LU_MAX_US,
+                                   (float)SERVO_PWM_LD_MAX_US,(float)SERVO_PWM_RD_MAX_US};
   memset(&config,0,sizeof(config));
   for(i=0U;i<4U;i++)
-  { config.trim_us[i]=(float)SERVO_PWM_CENTER_US;
-    config.min_us[i]=1420.0f; config.max_us[i]=1820.0f;
+  { config.trim_us[i]=(float)center[i];
+    config.min_us[i]=min_us[i]; config.max_us[i]=max_us[i];
     config.direction[i]=1.0f;
-    config.us_per_rad_pos[i]=config.us_per_rad_neg[i]=400.0f;
-    config.fin_min_rad[i]=-0.5f; config.fin_max_rad[i]=0.5f; }
+    config.us_per_rad_pos[i]=config.us_per_rad_neg[i]=SERVO_US_PER_RAD;
+    config.fin_min_rad[i]=SERVO_FIN_MIN_RAD; config.fin_max_rad[i]=SERVO_FIN_MAX_RAD; }
   ServoControl_Init(&config);
   ServoControl_OnFrameStart();
   assert(ServoControl_Publish(deflect));
   ServoControl_GetApplied(pulses,&frame,0);
-  assert(pulses[SERVO_RIGHT_UP]==SERVO_PWM_CENTER_US);
+  assert(pulses[SERVO_RIGHT_UP]==center[SERVO_RIGHT_UP]);
   assert(ServoControl_Stop());
   CheckZeroApplied();
   for(i=0U;i<2U;i++)
@@ -77,7 +83,7 @@ int main(void)
     assert(after==1U && !ServoControl_Stop());
     for(i=0;i<4;i++)
     {
-      assert(stops[i/2][i%2]==1U && pulses[i]==SERVO_PWM_CENTER_US);
+      assert(stops[i/2][i%2]==1U && pulses[i]==center[i]);
       assert(((i<2?htim2:htim3).channel[i%2]!=0U)==(i==fail_channel));
     }
   }

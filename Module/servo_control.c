@@ -46,7 +46,7 @@ void ServoControl_Init(const ServoConfig *c)
   stop_ok = 1U;
   frame_count = 0UL;
   for (i = 0U; i < SERVO_COUNT; i++)
-    pending[i] = applied[i] = queued[i] = (uint16_t)SERVO_PWM_CENTER_US;
+    pending[i] = applied[i] = queued[i] = (uint16_t)(servo_config.trim_us[i] + 0.5f);
   WriteFrame();
 }
 
@@ -67,8 +67,9 @@ uint8_t ServoControl_SetPulse(ServoPosition position, uint16_t pulse_us)
   uint16_t current[SERVO_COUNT];
   float fin[SERVO_COUNT];
   uint8_t i;
-  /* 脉宽先反算为相对 trim 的角度，用现有已生效值构造一整帧再统一走 Publish。 */
-  if ((unsigned)position >= SERVO_COUNT || pulse_us < SERVO_PWM_MIN_US || pulse_us > SERVO_PWM_MAX_US)
+  /* 脉宽先反算为相对该路独立中点的角度，用现有已生效值构造一整帧再统一走 Publish。 */
+  if ((unsigned)position >= SERVO_COUNT) return 0U;
+  if ((float)pulse_us < servo_config.min_us[position] || (float)pulse_us > servo_config.max_us[position])
     return 0U;
   /* 台架单路命令仍按整帧提交，未指定的通道沿用当前已生效值。 */
   ServoControl_GetApplied(current, 0, 0);
@@ -95,15 +96,47 @@ uint8_t ServoControl_Publish(const float fin[SERVO_COUNT])
   /* 先在临界区外计算并校验所有通道；只有四路全有效时才替换 pending 整帧。 */
   for (i = 0U; i < SERVO_COUNT; i++)
   {
+    float low = servo_config.min_us[i];
+    float high = servo_config.max_us[i];
     float us = servo_config.trim_us[i] +
                servo_config.direction[i] * fin[i] *
                    ((fin[i] >= 0.0f) ? servo_config.us_per_rad_pos[i] : servo_config.us_per_rad_neg[i]);
-    if (!FlightMath_IsFinite(us) || us < (float)SERVO_PWM_MIN_US - 0.05f ||
-        us > (float)SERVO_PWM_MAX_US + 0.05f)
+    /* 每路按自己的中点 ± 共用幅度校验收紧/钳位；容差与钳位方式保持原样。 */
+    if (!FlightMath_IsFinite(us) || us < low - 0.05f || us > high + 0.05f)
       return 0U;
-    if (us < (float)SERVO_PWM_MIN_US) us = (float)SERVO_PWM_MIN_US;
-    if (us > (float)SERVO_PWM_MAX_US) us = (float)SERVO_PWM_MAX_US;
+    if (us < low) us = low;
+    if (us > high) us = high;
     pulse[i] = (uint16_t)(us + 0.5f);
+  }
+  p = Lock();
+  if (!output_enabled)
+  {
+    Unlock(p);
+    return 0U;
+  }
+  for (i = 0U; i < SERVO_COUNT; i++)
+    pending[i] = pulse[i];
+  pending_ready = 1U;
+  Unlock(p);
+  return 1U;
+}
+
+uint8_t ServoControl_PublishPulseUS(const uint32_t pulse_us[SERVO_COUNT])
+{
+  uint16_t pulse[SERVO_COUNT];
+  uint8_t i;
+  uint32_t p;
+  if (!pulse_us) return 0U;
+  /* F3 初始姿态按绝对脉宽设置（不随中点宏改数值）；按该路中点派生的软件行程
+   * 逐路钳位，再整帧排队。 */
+  for (i = 0U; i < SERVO_COUNT; i++)
+  {
+    uint32_t low = (uint32_t)(servo_config.min_us[i] + 0.5f);
+    uint32_t high = (uint32_t)(servo_config.max_us[i] + 0.5f);
+    uint32_t us = pulse_us[i];
+    if (us < low) us = low;
+    if (us > high) us = high;
+    pulse[i] = (uint16_t)us;
   }
   p = Lock();
   if (!output_enabled)
